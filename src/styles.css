@@ -2936,7 +2936,7 @@ button.message-document-preview {
 .message-audio {
   display: block;
   max-width: 100%;
-  width: 360px;
+  width: 12vw;
 }
 
 .file-preview-audio-wrap {
