@@ -35,7 +35,12 @@ function ageLabel() {
     years -= 1;
     months += 12;
   }
-  return `${years} year${years === 1 ? "" : "s"}, ${months} month${months === 1 ? "" : "s"}, ${days} day${days === 1 ? "" : "s"}`;
+  const parts = [
+    years ? `${years} year${years === 1 ? "" : "s"}` : "",
+    months ? `${months} month${months === 1 ? "" : "s"}` : "",
+    days ? `${days} day${days === 1 ? "" : "s"}` : ""
+  ].filter(Boolean);
+  return parts.join(", ") || "0 days";
 }
 
 function StatTable({ rows }) {
