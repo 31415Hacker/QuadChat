@@ -300,31 +300,32 @@ export default function SettingsPage({
                   Manage your profile information and photo.
                 </p>
 
-                <label htmlFor="settings-name">
-                  <CircleUserRound size={18} />
-                  <span>Username</span>
-                </label>
-                <input
-                  id="settings-name"
-                  type="text"
-                  value={settingsName}
-                  onChange={(event) => setSettingsName(event.target.value)}
-                  maxLength={32}
-                  placeholder="Username without spaces"
-                />
-
-                <label htmlFor="settings-bio">
-                  <CircleUserRound size={18} />
-                  <span>Bio</span>
-                </label>
-                <textarea
-                  id="settings-bio"
-                  maxLength={280}
-                  onChange={(event) => setSettingsBio(event.target.value)}
-                  placeholder="A short introduction"
-                  rows={3}
-                  value={settingsBio}
-                />
+                <section className="settings-section-box settings-profile-details">
+                  <label htmlFor="settings-name">
+                    <CircleUserRound size={18} />
+                    <span>Username</span>
+                  </label>
+                  <input
+                    id="settings-name"
+                    type="text"
+                    value={settingsName}
+                    onChange={(event) => setSettingsName(event.target.value)}
+                    maxLength={32}
+                    placeholder="Username without spaces"
+                  />
+                  <label htmlFor="settings-bio">
+                    <CircleUserRound size={18} />
+                    <span>Bio</span>
+                  </label>
+                  <textarea
+                    id="settings-bio"
+                    maxLength={280}
+                    onChange={(event) => setSettingsBio(event.target.value)}
+                    placeholder="A short introduction"
+                    rows={5}
+                    value={settingsBio}
+                  />
+                </section>
 
                 <section className="settings-photo-section">
                   <div className="settings-photo-row">

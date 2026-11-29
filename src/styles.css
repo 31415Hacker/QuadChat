@@ -868,7 +868,26 @@ button:disabled {
 }
 
 .settings-section-box--compact {
-  align-items: center;
+  align-items: flex-start;
+  flex-direction: column;
+}
+
+.settings-profile-details {
+  display: grid;
+  gap: 10px;
+  justify-content: stretch;
+  width: min(100%, 640px);
+}
+
+.settings-profile-details input,
+.settings-profile-details textarea {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.settings-profile-details textarea {
+  min-height: 132px;
+  resize: vertical;
 }
 
 .spam-protection-fields {
