@@ -7,7 +7,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 
 const PROJECT_ID = "quadchat-cf697";
 const CONNECTION_COLLECTION = "dashboard-provider-connections";
-const STATS_CACHE_MS = 5 * 60 * 1000;
+const STATS_CACHE_MS = 30 * 1000;
 let statsCache = null;
 
 function credentialKey() {

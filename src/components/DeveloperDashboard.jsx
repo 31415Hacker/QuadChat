@@ -202,6 +202,7 @@ export default function DeveloperDashboard() {
   const [liveStatsError, setLiveStatsError] = useState("");
   const [isLoadingStats, setIsLoadingStats] = useState(false);
   const isLoadingStatsRef = useRef(false);
+  const lastActivityRef = useRef(Date.now());
 
   const loadStats = useCallback(async () => {
     if (isLoadingStatsRef.current) return;
@@ -225,8 +226,19 @@ export default function DeveloperDashboard() {
 
   useEffect(() => {
     loadStats();
-    const refreshInterval = window.setInterval(loadStats, 5 * 60_000);
-    return () => window.clearInterval(refreshInterval);
+    const markActive = () => {
+      lastActivityRef.current = Date.now();
+    };
+    const events = ["pointerdown", "pointermove", "keydown", "scroll", "touchstart"];
+    events.forEach((event) => window.addEventListener(event, markActive, { passive: true }));
+    const refreshInterval = window.setInterval(() => {
+      const recentlyActive = Date.now() - lastActivityRef.current < 60_000;
+      if (!document.hidden && recentlyActive) loadStats();
+    }, 30_000);
+    return () => {
+      window.clearInterval(refreshInterval);
+      events.forEach((event) => window.removeEventListener(event, markActive));
+    };
   }, [loadStats]);
 
   return (
@@ -235,7 +247,7 @@ export default function DeveloperDashboard() {
         <div>
           <p className="developer-dashboard-eyebrow">Developer dashboard</p>
           <h1>QuadChat service overview</h1>
-          <p>Live application and provider data, refreshed every five minutes. Provider credentials stay server-side and are never returned to the browser.</p>
+          <p>Live application and provider data, refreshed every 30 seconds while you are active. Provider credentials stay server-side and are never returned to the browser.</p>
         </div>
         <div>
           <button className="ghost-button" disabled={isLoadingStats} onClick={loadStats} type="button">{isLoadingStats ? "Refreshing…" : "Refresh"}</button>
