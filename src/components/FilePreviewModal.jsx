@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Download, FileText, Volume2, X } from "lucide-react";
 import Dialog from "./Dialog.jsx";
+import AudioPlayer from "./AudioPlayer.jsx";
 import { safeUrl } from "../utils/messages.jsx";
 
 const IMAGE_EXTENSIONS = new Set([
@@ -123,9 +124,7 @@ export default function FilePreviewModal({ file, onClose }) {
       {isAudio && url ? (
         <div className="file-preview-audio-wrap">
           <Volume2 size={26} aria-hidden="true" />
-          <audio autoPlay controls className="message-audio file-preview-audio" src={url}>
-            <source src={url} type={file.type} />
-          </audio>
+          <AudioPlayer className="file-preview-audio" src={url} type={file.type} />
         </div>
       ) : kind === "image" ? (
         <div className="file-preview-image-wrap">

@@ -16,6 +16,7 @@ import {
   Trash2
 } from "lucide-react";
 import GameSessionCard from "../GameSessionCard.jsx";
+import AudioPlayer from "./AudioPlayer.jsx";
 import PollCard from "./PollCard.jsx";
 import { getFileKind, getImagePreviewUrl } from "./FilePreviewModal.jsx";
 import { formatDayLabel, dayKey, formatTime } from "../utils/format.js";
@@ -307,14 +308,11 @@ const MessageItem = memo(function MessageItem({
                 />
               </video>
             ) : attachment && typeof attachment.type === "string" && attachment.type.startsWith("audio/") ? (
-              <audio
-                controls
-                className="message-audio"
+              <AudioPlayer
                 key={attachment.path || attachment.url}
                 src={safeUrl(attachment.viewUrl || attachment.url)}
-              >
-                <source src={safeUrl(attachment.viewUrl || attachment.url)} type={attachment.type} />
-              </audio>
+                type={attachment.type}
+              />
             ) : attachment && (getFileKind(attachment) === "text" || getFileKind(attachment) === "document") ? (
               <button
                 className={`message-file-link${getFileKind(attachment) === "document" ? " message-document-preview" : ""}`}
@@ -352,16 +350,10 @@ const MessageItem = memo(function MessageItem({
             />
           </video>
         ) : typeof item.fileType === "string" && item.fileType.startsWith("audio/") ? (
-          <audio
-            controls
-            className="message-audio"
+          <AudioPlayer
             src={safeUrl(item.text)}
-          >
-            <source
-              src={safeUrl(item.text)}
-              type={item.fileType}
-            />
-          </audio>
+            type={item.fileType}
+          />
         ) : getFileKind({ name: item.fileName, type: item.fileType }) !== "file" ? (
           <button
             className={`message-image-link message-preview-button${getFileKind({ name: item.fileName, type: item.fileType }) === "document" ? " message-document-preview" : ""}`}

@@ -2934,9 +2934,48 @@ button.message-document-preview {
 }
 
 .message-audio {
-  display: block;
+  align-items: center;
+  background: var(--bg-hover);
+  border-radius: 999px;
+  box-sizing: border-box;
+  display: flex;
+  gap: 6px;
   max-width: 100%;
+  padding: 7px 10px;
   width: 12vw;
+}
+
+.message-audio audio {
+  display: none;
+}
+
+.message-audio-toggle {
+  align-items: center;
+  background: none;
+  border: 0;
+  color: var(--text-primary);
+  display: inline-flex;
+  flex: 0 0 auto;
+  min-height: 0;
+  padding: 0;
+}
+
+.message-audio-time {
+  color: var(--text-secondary);
+  flex: 0 0 auto;
+  font-family: ui-monospace, monospace;
+  font-size: 0.7rem;
+}
+
+.message-audio-progress {
+  accent-color: var(--accent-primary);
+  flex: 1 1 auto;
+  min-width: 8px;
+}
+
+.message-audio-volume {
+  color: var(--text-tertiary);
+  flex: 0 0 auto;
 }
 
 .file-preview-audio-wrap {
