@@ -225,7 +225,7 @@ export default function DeveloperDashboard() {
 
   useEffect(() => {
     loadStats();
-    const refreshInterval = window.setInterval(loadStats, 30_000);
+    const refreshInterval = window.setInterval(loadStats, 5 * 60_000);
     return () => window.clearInterval(refreshInterval);
   }, [loadStats]);
 
@@ -235,7 +235,7 @@ export default function DeveloperDashboard() {
         <div>
           <p className="developer-dashboard-eyebrow">Developer dashboard</p>
           <h1>QuadChat service overview</h1>
-          <p>Live application and provider data, refreshed every 30 seconds. Provider credentials stay server-side and are never returned to the browser.</p>
+          <p>Live application and provider data, refreshed every five minutes. Provider credentials stay server-side and are never returned to the browser.</p>
         </div>
         <div>
           <button className="ghost-button" disabled={isLoadingStats} onClick={loadStats} type="button">{isLoadingStats ? "Refreshing…" : "Refresh"}</button>

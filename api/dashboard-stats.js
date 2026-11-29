@@ -7,6 +7,8 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 
 const PROJECT_ID = "quadchat-cf697";
 const CONNECTION_COLLECTION = "dashboard-provider-connections";
+const STATS_CACHE_MS = 5 * 60 * 1000;
+let statsCache = null;
 
 function credentialKey() {
   const secret = process.env.DASHBOARD_CREDENTIAL_ENCRYPTION_KEY;
@@ -210,6 +212,9 @@ export default async function handler(req, res) {
   try {
     const app = getApp();
     await requireDeveloper(req, app);
+    if (statsCache && Date.now() - statsCache.createdAt < STATS_CACHE_MS) {
+      return res.status(200).json(statsCache.data);
+    }
     const store = getFirestore(app);
     const database = getDatabase(app);
     const migratedSettingsQuery = store.collection("user-settings").where("migrationVersion", "==", 1);
@@ -225,7 +230,7 @@ export default async function handler(req, res) {
       store.collection("spam-incidents").count().get(),
       database.ref("call-directory").get(),
       migratedSettingsQuery.count().get(),
-      migratedSettingsQuery.get(),
+      migratedSettingsQuery.limit(50).get(),
       cloudinaryUsage().catch((error) => unavailable(error.message)),
       liveKitUsage().catch((error) => unavailable(error.message)),
       cloudflareUsage(cloudflareConnection).catch((error) => unavailable(`Cloudflare: ${error.message}`)),
@@ -243,7 +248,7 @@ export default async function handler(req, res) {
       };
     }));
     migratedUsers.sort((a, b) => String(b.migratedAt || "").localeCompare(String(a.migratedAt || "")));
-    return res.status(200).json({
+    const data = {
       asOf: new Date().toISOString(),
       firebase: {
         projectId: PROJECT_ID,
@@ -266,7 +271,9 @@ export default async function handler(req, res) {
         github: publicConnection(githubConnection)
       },
       purgomalum: { available: true, endpoint: "www.purgomalum.com/service/json", telemetry: "The provider does not expose account usage telemetry." }
-    });
+    };
+    statsCache = { createdAt: Date.now(), data };
+    return res.status(200).json(data);
   } catch (error) {
     return res.status(error.status || 500).json({ error: error.message || "Could not load dashboard statistics." });
   }
