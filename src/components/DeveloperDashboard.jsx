@@ -22,8 +22,20 @@ const applicationLimits = [
 ];
 
 function ageLabel() {
-  const days = Math.max(0, Math.floor((Date.now() - QUADCHAT_STARTED_AT.getTime()) / 86_400_000));
-  return `${days} day${days === 1 ? "" : "s"}`;
+  const started = QUADCHAT_STARTED_AT;
+  const now = new Date();
+  let years = now.getUTCFullYear() - started.getUTCFullYear();
+  let months = now.getUTCMonth() - started.getUTCMonth();
+  let days = now.getUTCDate() - started.getUTCDate();
+  if (days < 0) {
+    months -= 1;
+    days += new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0)).getUTCDate();
+  }
+  if (months < 0) {
+    years -= 1;
+    months += 12;
+  }
+  return `${years} year${years === 1 ? "" : "s"}, ${months} month${months === 1 ? "" : "s"}, ${days} day${days === 1 ? "" : "s"}`;
 }
 
 function StatTable({ rows }) {
