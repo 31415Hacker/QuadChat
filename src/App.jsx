@@ -271,6 +271,7 @@ export default function App() {
   const [dmSoundCustomUrl, setDmSoundCustomUrl] = useState(() => localStorage.getItem("quadchat-dm-sound-custom") || "");
   const [callSoundCustomUrl, setCallSoundCustomUrl] = useState(() => localStorage.getItem("quadchat-call-sound-custom") || "");
   const [areUserSettingsReady, setAreUserSettingsReady] = useState(false);
+  const cloudPreferencesRef = useRef("");
   const [statusModalOpen, setStatusModalOpen] = useState(false);
   const [callsView, setCallsView] = useState(false);
   const [editStatus, setEditStatus] = useState({ mode: "active", text: "" });
@@ -1024,7 +1025,8 @@ export default function App() {
       return undefined;
     }
     let active = true;
-    const settingsRef = doc(db, "user-settings", user.uid);
+    const settingsRef = doc(db, "users", user.uid, "settings", "preferences");
+    const legacySettingsRef = doc(db, "user-settings", user.uid);
 
     const uploadLegacySound = async (dataUrl, name) => {
       if (!dataUrl?.startsWith("data:")) return dataUrl || "";
@@ -1040,15 +1042,39 @@ export default function App() {
       "quadchat-dm-sound-enabled", "quadchat-group-sound-enabled", "quadchat-message-sound-volume", "quadchat-ringtone-volume"
     ].forEach((key) => localStorage.removeItem(key));
 
-    (async () => {
+    const applyPreferences = (preferences) => {
+      cloudPreferencesRef.current = JSON.stringify(preferences);
+      clearLegacySettings();
+      setIsDarkTheme(preferences.theme !== "light");
+      setReduceMotion(preferences.reduceMotion);
+      setShowVersionInHeader(preferences.showVersionInHeader);
+      setShowSidebarClock(preferences.showSidebarClock);
+      setShowSidebarSeconds(preferences.showSidebarSeconds);
+      setUiScale(preferences.uiScale);
+      setNotificationsEnabled(preferences.notificationsEnabled);
+      setNoiseMode(preferences.noiseMode);
+      setDmSoundsEnabled(preferences.dmSoundsEnabled);
+      setGroupSoundsEnabled(preferences.groupSoundsEnabled);
+      setMessageSoundVolume(preferences.messageSoundVolume);
+      setRingtoneVolume(preferences.ringtoneVolume);
+      setDmSoundType(preferences.messageSound.kind);
+      setCallSoundType(preferences.callSound.kind);
+      setDmSoundCustomUrl(preferences.messageSound.customUrl);
+      setCallSoundCustomUrl(preferences.callSound.customUrl);
+      setAreUserSettingsReady(true);
+    };
+
+    const unsubscribe = onSnapshot(settingsRef, async (snapshot) => {
       try {
-        const snapshot = await getDoc(settingsRef);
         if (!active) return;
         let preferences;
         if (snapshot.exists()) {
           preferences = normalizeUserSettings(snapshot.data().preferences);
         } else {
-          preferences = readLegacyUserSettings();
+          const legacy = await getDoc(legacySettingsRef);
+          preferences = legacy.exists()
+            ? normalizeUserSettings(legacy.data().preferences)
+            : readLegacyUserSettings();
           preferences.messageSound.customUrl = await uploadLegacySound(preferences.messageSound.customUrl, "quadchat-message-sound");
           preferences.callSound.customUrl = await uploadLegacySound(preferences.callSound.customUrl, "quadchat-call-ringtone");
           if (!active) return;
@@ -1060,50 +1086,41 @@ export default function App() {
           });
         }
         if (!active) return;
-        clearLegacySettings();
-        setIsDarkTheme(preferences.theme !== "light");
-        setReduceMotion(preferences.reduceMotion);
-        setShowVersionInHeader(preferences.showVersionInHeader);
-        setShowSidebarClock(preferences.showSidebarClock);
-        setShowSidebarSeconds(preferences.showSidebarSeconds);
-        setUiScale(preferences.uiScale);
-        setNotificationsEnabled(preferences.notificationsEnabled);
-        setNoiseMode(preferences.noiseMode);
-        setDmSoundsEnabled(preferences.dmSoundsEnabled);
-        setGroupSoundsEnabled(preferences.groupSoundsEnabled);
-        setMessageSoundVolume(preferences.messageSoundVolume);
-        setRingtoneVolume(preferences.ringtoneVolume);
-        setDmSoundType(preferences.messageSound.kind);
-        setCallSoundType(preferences.callSound.kind);
-        setDmSoundCustomUrl(preferences.messageSound.customUrl);
-        setCallSoundCustomUrl(preferences.callSound.customUrl);
-        setAreUserSettingsReady(true);
+        applyPreferences(preferences);
       } catch (error) {
         console.warn("[SETTINGS] Could not migrate user settings:", error);
       }
-    })();
-    return () => { active = false; };
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [user, isProfilesReady]);
 
   useEffect(() => {
     if (!user || !areUserSettingsReady) return;
-    setDoc(doc(db, "user-settings", user.uid), {
-      preferences: {
-        theme: isDarkTheme ? "dark" : "light",
-        reduceMotion,
-        showVersionInHeader,
-        showSidebarClock,
-        showSidebarSeconds,
-        uiScale,
-        notificationsEnabled,
-        noiseMode,
-        dmSoundsEnabled,
-        groupSoundsEnabled,
-        messageSoundVolume,
-        ringtoneVolume,
-        messageSound: { kind: dmSoundType, customUrl: dmSoundCustomUrl },
-        callSound: { kind: callSoundType, customUrl: callSoundCustomUrl }
-      },
+    const preferences = {
+      theme: isDarkTheme ? "dark" : "light",
+      reduceMotion,
+      showVersionInHeader,
+      showSidebarClock,
+      showSidebarSeconds,
+      uiScale,
+      notificationsEnabled,
+      noiseMode,
+      dmSoundsEnabled,
+      groupSoundsEnabled,
+      messageSoundVolume,
+      ringtoneVolume,
+      messageSound: { kind: dmSoundType, customUrl: dmSoundCustomUrl },
+      callSound: { kind: callSoundType, customUrl: callSoundCustomUrl }
+    };
+    const serialized = JSON.stringify(preferences);
+    if (serialized === cloudPreferencesRef.current) return;
+    cloudPreferencesRef.current = serialized;
+    setDoc(doc(db, "users", user.uid, "settings", "preferences"), {
+      preferences,
+      migrationVersion: USER_SETTINGS_MIGRATION_VERSION,
       updatedAt: serverTimestamp()
     }, { merge: true }).catch((error) => console.warn("[SETTINGS] Could not save user settings:", error));
   }, [user, areUserSettingsReady, isDarkTheme, reduceMotion, showVersionInHeader, showSidebarClock, showSidebarSeconds, uiScale, notificationsEnabled, noiseMode, dmSoundsEnabled, groupSoundsEnabled, messageSoundVolume, ringtoneVolume, dmSoundType, callSoundType, dmSoundCustomUrl, callSoundCustomUrl]);

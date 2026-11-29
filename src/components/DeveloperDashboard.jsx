@@ -201,6 +201,8 @@ export default function DeveloperDashboard() {
   const [liveStats, setLiveStats] = useState(null);
   const [liveStatsError, setLiveStatsError] = useState("");
   const [isLoadingStats, setIsLoadingStats] = useState(false);
+  const [isMigratingSettings, setIsMigratingSettings] = useState(false);
+  const [migrationMessage, setMigrationMessage] = useState("");
   const isLoadingStatsRef = useRef(false);
   const lastActivityRef = useRef(Date.now());
 
@@ -223,6 +225,28 @@ export default function DeveloperDashboard() {
       setIsLoadingStats(false);
     }
   }, []);
+
+  const migrateLegacySettings = useCallback(async () => {
+    if (isMigratingSettings) return;
+    setIsMigratingSettings(true);
+    setMigrationMessage("");
+    try {
+      const { auth } = await import("../../firebase.js");
+      const token = await auth.currentUser?.getIdToken();
+      const response = await fetch("/api/migrate-user-settings", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token || ""}` }
+      });
+      const data = await responseData(response);
+      if (!response.ok) throw new Error(data?.error || "Could not migrate settings.");
+      setMigrationMessage(`Migrated ${data.migrated} account${data.migrated === 1 ? "" : "s"}; cleaned up ${data.skipped} already-migrated record${data.skipped === 1 ? "" : "s"}.`);
+      loadStats();
+    } catch (error) {
+      setMigrationMessage(error.message || "Could not migrate settings.");
+    } finally {
+      setIsMigratingSettings(false);
+    }
+  }, [isMigratingSettings, loadStats]);
 
   useEffect(() => {
     loadStats();
@@ -289,6 +313,12 @@ export default function DeveloperDashboard() {
           ]} />
           <h3 className="developer-dashboard-subheading">Completed migrations</h3>
           {liveStats.firebase.migrationUsers?.length ? <StatTable rows={liveStats.firebase.migrationUsers.map((member) => [member.name, <><SensitiveValue value={member.uid} /> <span>· {date(member.migratedAt)}</span></>])} /> : <p className="developer-dashboard-note">No users have completed the migration yet.</p>}
+          <div className="settings-actions">
+            <button className="ghost-button" disabled={isMigratingSettings} onClick={migrateLegacySettings} type="button">
+              {isMigratingSettings ? "Migrating settings…" : "Migrate legacy account settings"}
+            </button>
+            {migrationMessage ? <p className="developer-dashboard-note">{migrationMessage}</p> : null}
+          </div>
         </ProviderSection>
 
         <ProviderSection title="Cloudinary" description="Media storage, bandwidth, transformations, and credits." provider={liveStats.cloudinary}>
