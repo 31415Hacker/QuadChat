@@ -144,6 +144,33 @@ function richPresenceApiUrl(path) {
   return `${workerUrl.replace(/^wss:/, "https:").replace(/^ws:/, "http:").replace(/\/$/, "")}${path}`;
 }
 
+function pinnedMessagePreview(message) {
+  if (message.type === "game_session_card") return `Gaming post: ${message.title || "Game session"}`;
+  if (message.type === "poll") return `Poll: ${message.pollQuestion || "Untitled poll"}`;
+
+  const attachment = message.isFile
+    ? { name: message.fileName, type: message.fileType }
+    : Array.isArray(message.attachments) && message.attachments.length
+      ? message.attachments[0]
+      : null;
+  if (attachment) {
+    const type = attachment.type || "";
+    const label = type.startsWith("image/")
+      ? "Image"
+      : type.startsWith("video/")
+        ? "Video"
+        : type.startsWith("audio/")
+          ? "Audio"
+          : "File";
+    const extra = !message.isFile && message.attachments.length > 1
+      ? ` +${message.attachments.length - 1} more`
+      : "";
+    return `${label}: ${attachment.name || "Untitled"}${extra}`;
+  }
+
+  return message.text || "Shared content";
+}
+
 export default function App() {
   const isDashboardRoute = window.location.pathname.replace(/\/+$/, "") === "/dashboard";
   const [user, setUser] = useState(null);
@@ -4283,7 +4310,7 @@ export default function App() {
                         <button key={item.id} className="pinned-message" onClick={() => jumpToReply({ id: item.id })} type="button">
                           <Pin size={14} />
                           <strong>{getProfileName(profiles[item.userId], "Someone")}</strong>
-                          <span>{item.text || "Attachment or shared content"}</span>
+                          <span>{pinnedMessagePreview(item)}</span>
                         </button>
                       ))}
                     </div>
