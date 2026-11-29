@@ -2936,13 +2936,7 @@ button.message-document-preview {
 .message-audio {
   display: block;
   max-width: 100%;
-  width: min(420px, 100%);
-}
-
-.message-audio-file {
-  align-items: center;
-  display: inline-flex;
-  gap: 8px;
+  width: 360px;
 }
 
 .file-preview-audio-wrap {
