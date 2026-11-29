@@ -2936,6 +2936,25 @@ button.message-document-preview {
 .message-audio {
   display: block;
   max-width: 100%;
+  width: min(420px, 100%);
+}
+
+.message-audio-file {
+  align-items: center;
+  display: inline-flex;
+  gap: 8px;
+}
+
+.file-preview-audio-wrap {
+  align-items: center;
+  display: flex;
+  gap: 14px;
+  min-width: min(520px, 70vw);
+  padding: 24px 0 8px;
+}
+
+.file-preview-audio {
+  flex: 1;
   width: 100%;
 }
 

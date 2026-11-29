@@ -12,6 +12,7 @@ import {
   MoreVertical,
   Paperclip,
   Pencil,
+  Play,
   Smile,
   Trash2
 } from "lucide-react";
@@ -306,6 +307,16 @@ const MessageItem = memo(function MessageItem({
                   type={attachment.type}
                 />
               </video>
+            ) : attachment && typeof attachment.type === "string" && attachment.type.startsWith("audio/") ? (
+              <button
+                className="message-audio-file"
+                key={attachment.path || attachment.url}
+                onClick={() => onPreviewFile({ ...attachment, url: attachment.viewUrl || attachment.url })}
+                type="button"
+              >
+                <Play size={18} fill="currentColor" />
+                <span>Listen to {attachment.name || "audio file"}</span>
+              </button>
             ) : attachment && (getFileKind(attachment) === "text" || getFileKind(attachment) === "document") ? (
               <button
                 className={`message-file-link${getFileKind(attachment) === "document" ? " message-document-preview" : ""}`}

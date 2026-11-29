@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Download, FileText, X } from "lucide-react";
+import { Download, FileText, Volume2, X } from "lucide-react";
 import Dialog from "./Dialog.jsx";
 import { safeUrl } from "../utils/messages.jsx";
 
@@ -76,6 +76,7 @@ export default function FilePreviewModal({ file, onClose }) {
   const [error, setError] = useState("");
   const url = safeUrl(file?.url);
   const kind = getFileKind(file);
+  const isAudio = String(file?.type || "").startsWith("audio/");
 
   useEffect(() => {
     if (!file || kind !== "text" || !url) return undefined;
@@ -119,7 +120,14 @@ export default function FilePreviewModal({ file, onClose }) {
           </button>
         </div>
       </div>
-      {kind === "image" ? (
+      {isAudio && url ? (
+        <div className="file-preview-audio-wrap">
+          <Volume2 size={26} aria-hidden="true" />
+          <audio autoPlay controls className="message-audio file-preview-audio" src={url}>
+            <source src={url} type={file.type} />
+          </audio>
+        </div>
+      ) : kind === "image" ? (
         <div className="file-preview-image-wrap">
           <img src={getImagePreviewUrl(url)} alt={file.name || "Image preview"} />
         </div>
