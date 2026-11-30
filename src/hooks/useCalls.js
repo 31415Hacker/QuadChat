@@ -482,7 +482,7 @@ export function useCalls({
       ...encoding,
       // A bounded desktop stream avoids a 4K/60fps capture overwhelming the
       // connection and building seconds of latency behind the live screen.
-      maxBitrate: 3_000_000,
+       maxBitrate: 8_000_000,
       maxFramerate: 30,
       priority: "high",
       networkPriority: "high"
@@ -1259,7 +1259,7 @@ export function useCalls({
           groupCallRoomRef.current.localParticipant.publishTrack(shareTrack, {
             source: shareTrack.kind === "audio" ? "screen_share_audio" : "screen_share",
             ...(shareTrack.kind === "video" ? {
-              videoEncoding: { maxBitrate: 3_000_000, maxFramerate: 30 }
+               videoEncoding: { maxBitrate: 8_000_000, maxFramerate: 30 }
             } : {})
           }).catch((e) => console.error("[SCREEN] publish to LiveKit failed:", e));
         }
