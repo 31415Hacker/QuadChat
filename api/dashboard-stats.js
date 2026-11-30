@@ -276,7 +276,13 @@ export default async function handler(req, res) {
       calls: Object.values(calls).filter((call) => !call?.deleting).length,
       participants: livekit.available ? livekit.participants : 0,
       media: cloudinary.available ? Number(cloudinary.resources?.usage || 0) : 0,
-      moderation: badMessages.data().count + spamIncidents.data().count
+      moderation: badMessages.data().count + spamIncidents.data().count,
+      cloudinaryStorage: cloudinary.available ? Number(cloudinary.storage?.usage || 0) : 0,
+      cloudinaryBandwidth: cloudinary.available ? Number(cloudinary.bandwidth?.usage || 0) : 0,
+      livekitRooms: livekit.available ? livekit.activeRooms : 0,
+      cloudflareScripts: cloudflare.available ? cloudflare.workerScriptCount : 0,
+      vercelDeployments: vercel.available ? (vercel.latestDeployments?.length || 0) : 0,
+      githubWorkflows: github.available ? (github.workflows?.length || 0) : 0
     });
     const data = {
       asOf: new Date().toISOString(),

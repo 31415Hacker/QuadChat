@@ -56,16 +56,7 @@ function StatTable({ rows }) {
   );
 }
 
-const CHART_SERIES = [
-  { key: "users", label: "Users", color: "#60a5fa" },
-  { key: "messages", label: "Messages", color: "#a78bfa" },
-  { key: "calls", label: "Calls", color: "#34d399" },
-  { key: "participants", label: "Participants", color: "#fbbf24" },
-  { key: "media", label: "Media", color: "#f97316" },
-  { key: "moderation", label: "Moderation", color: "#f472b6" }
-];
-
-function MetricsChart({ history = [] }) {
+function ProviderMetricsChart({ history = [], series }) {
   const samples = history.slice(-288);
   if (!samples.length) return <p className="developer-dashboard-note">Collecting the first cloud metric sample…</p>;
   const width = 760;
@@ -78,20 +69,20 @@ function MetricsChart({ history = [] }) {
     <div className="developer-dashboard-chart">
       <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Cloud-stored service metrics history">
         {[0, 0.5, 1].map((level) => <line key={level} x1="38" x2={width - 18} y1={top + chartHeight * level} y2={top + chartHeight * level} />)}
-        {CHART_SERIES.map((series) => {
-          const max = Math.max(1, ...samples.map((sample) => Number(sample[series.key] || 0)));
+        {series.map((metric) => {
+          const max = Math.max(1, ...samples.map((sample) => Number(sample[metric.key] || 0)));
           const points = samples.map((sample, index) => {
-            const value = Number(sample[series.key] || 0);
+            const value = Number(sample[metric.key] || 0);
             return `${pointX(index)},${top + chartHeight - (value / max) * chartHeight}`;
           }).join(" ");
-          return <polyline key={series.key} fill="none" points={points} stroke={series.color} strokeWidth="2.5" />;
+          return <polyline key={metric.key} fill="none" points={points} stroke={metric.color} strokeWidth="2.5" />;
         })}
         <text x="38" y={height - 10}>{new Date(samples[0].at).toLocaleTimeString()}</text>
         <text textAnchor="end" x={width - 18} y={height - 10}>{new Date(samples[samples.length - 1].at).toLocaleTimeString()}</text>
       </svg>
       <div className="developer-dashboard-chart-legend">
-        {CHART_SERIES.map((series) => (
-          <span key={series.key}><i style={{ background: series.color }} />{series.label}: {Number(samples[samples.length - 1][series.key] || 0).toLocaleString()}</span>
+        {series.map((metric) => (
+          <span key={metric.key}><i style={{ background: metric.color }} />{metric.label}: {Number(samples[samples.length - 1][metric.key] || 0).toLocaleString()}</span>
         ))}
       </div>
       <p className="developer-dashboard-note">Cloud history samples every five minutes. Each series is scaled to its own recent range.</p>
@@ -352,7 +343,7 @@ export default function DeveloperDashboard() {
         {!liveStats && !liveStatsError ? <p className="developer-dashboard-note">Loading live statistics…</p> : null}
         {liveStats ? <>
           <p className="developer-dashboard-note">Updated {new Date(liveStats.asOf).toLocaleString()}.</p>
-          <MetricsChart history={liveStats.history} />
+          <p className="developer-dashboard-note">Provider graphs are stored as cloud samples every five minutes. Account totals remain in their relevant provider details.</p>
         </> : null}
       </section>
 
@@ -363,6 +354,11 @@ export default function DeveloperDashboard() {
             ["Messages", String(liveStats.firebase.messages)], ["Configured calls", String(liveStats.firebase.configuredCalls)],
             ["Moderation records", `${liveStats.firebase.badMessages} profanity; ${liveStats.firebase.spamIncidents} spam`],
             ["Settings migrated", `${liveStats.firebase.settingsMigrated} of ${liveStats.firebase.users}`]
+          ]} />
+          <ProviderMetricsChart history={liveStats.history} series={[
+            { key: "messages", label: "Messages", color: "#a78bfa" },
+            { key: "calls", label: "Calls", color: "#34d399" },
+            { key: "moderation", label: "Moderation", color: "#f472b6" }
           ]} />
           <h3 className="developer-dashboard-subheading">Completed migrations</h3>
           {liveStats.firebase.migrationUsers?.length ? <StatTable rows={liveStats.firebase.migrationUsers.map((member) => [member.name, <><SensitiveValue value={member.uid} /> <span>· {date(member.migratedAt)}</span></>])} /> : <p className="developer-dashboard-note">No users have completed the migration yet.</p>}
@@ -375,6 +371,11 @@ export default function DeveloperDashboard() {
         </ProviderSection>
 
         <ProviderSection title="Cloudinary" description="Media storage, bandwidth, transformations, and credits." provider={liveStats.cloudinary}>
+          <ProviderMetricsChart history={liveStats.history} series={[
+            { key: "cloudinaryStorage", label: "Storage", color: "#60a5fa" },
+            { key: "cloudinaryBandwidth", label: "Bandwidth", color: "#fbbf24" },
+            { key: "media", label: "Resources", color: "#f97316" }
+          ]} />
           <StatTable rows={[
             ["Cloud", <SensitiveValue value={liveStats.cloudinary.cloudName} />], ["Plan", liveStats.cloudinary.plan || "—"],
             ["Storage", `${bytes(liveStats.cloudinary.storage?.usage)} of ${bytes(liveStats.cloudinary.storage?.limit)}`],
@@ -386,21 +387,34 @@ export default function DeveloperDashboard() {
         </ProviderSection>
 
         <ProviderSection title="LiveKit Cloud" description="Current group-call rooms and participants." provider={liveStats.livekit}>
+          <ProviderMetricsChart history={liveStats.history} series={[
+            { key: "livekitRooms", label: "Active rooms", color: "#34d399" },
+            { key: "participants", label: "Participants", color: "#60a5fa" }
+          ]} />
           <StatTable rows={[["Host", <SensitiveValue value={liveStats.livekit.host} />], ["Active rooms", String(liveStats.livekit.activeRooms)], ["Participants", String(liveStats.livekit.participants)]]} />
           {liveStats.livekit.rooms?.length ? <StatTable rows={liveStats.livekit.rooms.map((room) => [<SensitiveValue value={room.name} />, `${room.participants} participants · created ${date(room.createdAt)}`])} /> : <p className="developer-dashboard-note">No active rooms.</p>}
         </ProviderSection>
 
         <ProviderSection connectionControls={<ProviderConnectionControls connection={liveStats.connections?.cloudflare} onChanged={loadStats} provider="cloudflare" />} title="Cloudflare" description="Worker scripts and Turnstile configuration." provider={liveStats.cloudflare}>
+          <ProviderMetricsChart history={liveStats.history} series={[
+            { key: "cloudflareScripts", label: "Worker scripts", color: "#f97316" }
+          ]} />
           <StatTable rows={[["Account", <SensitiveValue value={liveStats.cloudflare.accountName} />], ["Worker scripts", String(liveStats.cloudflare.workerScriptCount)], ["Turnstile", liveStats.cloudflare.turnstileConfigured ? "Configured" : "Not configured"]]} />
           {liveStats.cloudflare.workerScripts?.length ? <StatTable rows={liveStats.cloudflare.workerScripts.map((script) => [<SensitiveValue value={script.name} />, `Last modified ${date(script.modifiedAt)}`])} /> : null}
         </ProviderSection>
 
         <ProviderSection connectionControls={<ProviderConnectionControls connection={liveStats.connections?.vercel} onChanged={loadStats} provider="vercel" />} title="Vercel" description="Project details and five most recent deployments." provider={liveStats.vercel}>
+          <ProviderMetricsChart history={liveStats.history} series={[
+            { key: "vercelDeployments", label: "Recent deployments", color: "#60a5fa" }
+          ]} />
           <StatTable rows={[["Project", <SensitiveValue value={liveStats.vercel.project} />], ["Framework", liveStats.vercel.framework || "—"]]} />
           {liveStats.vercel.latestDeployments?.length ? <StatTable rows={liveStats.vercel.latestDeployments.map((deployment) => [<SensitiveValue value={deployment.url} />, `${deployment.target} · ${deployment.state} · ${date(deployment.createdAt)}`])} /> : null}
         </ProviderSection>
 
         <ProviderSection connectionControls={<ProviderConnectionControls connection={liveStats.connections?.github} onChanged={loadStats} provider="github" />} title="GitHub Actions" description="Deployment workflow state and latest workflow run." provider={liveStats.github}>
+          <ProviderMetricsChart history={liveStats.history} series={[
+            { key: "githubWorkflows", label: "Workflows", color: "#a78bfa" }
+          ]} />
           <StatTable rows={[["Repository", <SensitiveValue value={liveStats.github.repository} />], ...(liveStats.github.workflows || []).map((workflow) => [workflow.name, workflow.lastRun ? `${workflow.lastRun.conclusion || workflow.lastRun.status} · ${date(workflow.lastRun.createdAt)}` : workflow.state])]} />
         </ProviderSection>
 
