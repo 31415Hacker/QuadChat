@@ -56,6 +56,49 @@ function StatTable({ rows }) {
   );
 }
 
+const CHART_SERIES = [
+  { key: "users", label: "Users", color: "#60a5fa" },
+  { key: "messages", label: "Messages", color: "#a78bfa" },
+  { key: "calls", label: "Calls", color: "#34d399" },
+  { key: "participants", label: "Participants", color: "#fbbf24" },
+  { key: "media", label: "Media", color: "#f97316" },
+  { key: "moderation", label: "Moderation", color: "#f472b6" }
+];
+
+function MetricsChart({ history = [] }) {
+  const samples = history.slice(-288);
+  if (!samples.length) return <p className="developer-dashboard-note">Collecting the first cloud metric sample…</p>;
+  const width = 760;
+  const height = 260;
+  const top = 18;
+  const bottom = 34;
+  const chartHeight = height - top - bottom;
+  const pointX = (index) => 38 + (samples.length === 1 ? 0 : (index / (samples.length - 1)) * (width - 56));
+  return (
+    <div className="developer-dashboard-chart">
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Cloud-stored service metrics history">
+        {[0, 0.5, 1].map((level) => <line key={level} x1="38" x2={width - 18} y1={top + chartHeight * level} y2={top + chartHeight * level} />)}
+        {CHART_SERIES.map((series) => {
+          const max = Math.max(1, ...samples.map((sample) => Number(sample[series.key] || 0)));
+          const points = samples.map((sample, index) => {
+            const value = Number(sample[series.key] || 0);
+            return `${pointX(index)},${top + chartHeight - (value / max) * chartHeight}`;
+          }).join(" ");
+          return <polyline key={series.key} fill="none" points={points} stroke={series.color} strokeWidth="2.5" />;
+        })}
+        <text x="38" y={height - 10}>{new Date(samples[0].at).toLocaleTimeString()}</text>
+        <text textAnchor="end" x={width - 18} y={height - 10}>{new Date(samples[samples.length - 1].at).toLocaleTimeString()}</text>
+      </svg>
+      <div className="developer-dashboard-chart-legend">
+        {CHART_SERIES.map((series) => (
+          <span key={series.key}><i style={{ background: series.color }} />{series.label}: {Number(samples[samples.length - 1][series.key] || 0).toLocaleString()}</span>
+        ))}
+      </div>
+      <p className="developer-dashboard-note">Cloud history samples every five minutes. Each series is scaled to its own recent range.</p>
+    </div>
+  );
+}
+
 function bytes(value) {
   if (value === null || value === undefined) return "—";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -309,14 +352,7 @@ export default function DeveloperDashboard() {
         {!liveStats && !liveStatsError ? <p className="developer-dashboard-note">Loading live statistics…</p> : null}
         {liveStats ? <>
           <p className="developer-dashboard-note">Updated {new Date(liveStats.asOf).toLocaleString()}.</p>
-          <StatTable rows={[
-            ["Firebase users", String(liveStats.firebase.users)],
-            ["Firestore messages", String(liveStats.firebase.messages)],
-            ["Configured group calls", String(liveStats.firebase.configuredCalls)],
-            ["Moderation records", `${liveStats.firebase.badMessages} profanity; ${liveStats.firebase.spamIncidents} spam`],
-            ["LiveKit", liveStats.livekit.available ? `${liveStats.livekit.activeRooms} active rooms; ${liveStats.livekit.participants} participants` : "Not connected"],
-            ["Cloudinary", liveStats.cloudinary.available ? `${liveStats.cloudinary.resources?.usage ?? 0} resources; ${bytes(liveStats.cloudinary.storage?.usage)} stored` : "Not connected"]
-          ]} />
+          <MetricsChart history={liveStats.history} />
         </> : null}
       </section>
 

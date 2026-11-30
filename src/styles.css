@@ -5500,6 +5500,48 @@ button.user-avatar--clickable:focus-visible {
   margin: 0;
 }
 
+.developer-dashboard-chart {
+  margin-top: 12px;
+}
+
+.developer-dashboard-chart svg {
+  display: block;
+  height: auto;
+  overflow: visible;
+  width: 100%;
+}
+
+.developer-dashboard-chart line {
+  stroke: var(--border-color);
+  stroke-width: 1;
+}
+
+.developer-dashboard-chart text {
+  fill: var(--text-tertiary);
+  font-size: 12px;
+}
+
+.developer-dashboard-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-top: 12px;
+}
+
+.developer-dashboard-chart-legend span {
+  align-items: center;
+  color: var(--text-secondary);
+  display: inline-flex;
+  font-size: 0.8rem;
+  gap: 6px;
+}
+
+.developer-dashboard-chart-legend i {
+  border-radius: 50%;
+  height: 8px;
+  width: 8px;
+}
+
 .developer-dashboard-services {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   margin-top: 14px;

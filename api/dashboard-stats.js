@@ -7,8 +7,12 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 
 const PROJECT_ID = "quadchat-cf697";
 const CONNECTION_COLLECTION = "dashboard-provider-connections";
+const METRICS_DOCUMENT = "dashboard-metrics/overview";
 const STATS_CACHE_MS = 30 * 1000;
+const METRICS_SAMPLE_MS = 5 * 60 * 1000;
 let statsCache = null;
+let metricsHistoryCache = [];
+let nextMetricsSampleAt = 0;
 
 function credentialKey() {
   const secret = process.env.DASHBOARD_CREDENTIAL_ENCRYPTION_KEY;
@@ -57,6 +61,24 @@ function getApp() {
 
 function unavailable(reason) {
   return { available: false, reason };
+}
+
+async function recordDashboardMetrics(store, metrics) {
+  if (Date.now() < nextMetricsSampleAt && metricsHistoryCache.length) return metricsHistoryCache;
+  const ref = store.doc(METRICS_DOCUMENT);
+  const history = await store.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    const samples = Array.isArray(snapshot.data()?.samples) ? snapshot.data().samples : [];
+    const last = samples[samples.length - 1];
+    const lastAt = Date.parse(last?.at || "");
+    if (Number.isFinite(lastAt) && Date.now() - lastAt < METRICS_SAMPLE_MS) return samples;
+    const next = [...samples, { ...metrics, at: new Date().toISOString() }].slice(-288);
+    transaction.set(ref, { samples: next, updatedAt: FieldValue.serverTimestamp() });
+    return next;
+  });
+  metricsHistoryCache = history;
+  nextMetricsSampleAt = Date.now() + METRICS_SAMPLE_MS;
+  return history;
 }
 
 async function fetchJson(url, options = {}) {
@@ -248,6 +270,14 @@ export default async function handler(req, res) {
       };
     }));
     migratedUsers.sort((a, b) => String(b.migratedAt || "").localeCompare(String(a.migratedAt || "")));
+    const history = await recordDashboardMetrics(store, {
+      users: users.data().count,
+      messages: messages.data().count,
+      calls: Object.values(calls).filter((call) => !call?.deleting).length,
+      participants: livekit.available ? livekit.participants : 0,
+      media: cloudinary.available ? Number(cloudinary.resources?.usage || 0) : 0,
+      moderation: badMessages.data().count + spamIncidents.data().count
+    });
     const data = {
       asOf: new Date().toISOString(),
       firebase: {
@@ -270,6 +300,7 @@ export default async function handler(req, res) {
         vercel: publicConnection(vercelConnection),
         github: publicConnection(githubConnection)
       },
+      history,
       purgomalum: { available: true, endpoint: "www.purgomalum.com/service/json", telemetry: "The provider does not expose account usage telemetry." }
     };
     statsCache = { createdAt: Date.now(), data };
