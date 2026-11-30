@@ -62,30 +62,55 @@ function ProviderMetricsChart({ history = [], series }) {
   const width = 760;
   const height = 260;
   const top = 18;
-  const bottom = 34;
+  const bottom = 50;
+  const left = 72;
+  const right = 18;
   const chartHeight = height - top - bottom;
-  const pointX = (index) => 38 + (samples.length === 1 ? 0 : (index / (samples.length - 1)) * (width - 56));
+  const valueMax = Math.max(1, ...series.flatMap((metric) => samples.map((sample) => Number(sample[metric.key] || 0))));
+  const yTicks = Array.from({ length: 6 }, (_, index) => (valueMax / 5) * index);
+  const xTickCount = Math.min(6, samples.length);
+  const xTickIndexes = Array.from({ length: xTickCount }, (_, index) => (
+    xTickCount === 1 ? 0 : Math.round((index / (xTickCount - 1)) * (samples.length - 1))
+  ));
+  const pointX = (index) => left + (samples.length === 1 ? 0 : (index / (samples.length - 1)) * (width - left - right));
+  const pointY = (value) => top + chartHeight - (value / valueMax) * chartHeight;
+  const tickLabel = (value) => Number(value.toFixed(valueMax < 10 ? 1 : 0)).toLocaleString();
   return (
     <div className="developer-dashboard-chart">
       <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Cloud-stored service metrics history">
-        {[0, 0.5, 1].map((level) => <line key={level} x1="38" x2={width - 18} y1={top + chartHeight * level} y2={top + chartHeight * level} />)}
+        {yTicks.map((value) => (
+          <g key={value}>
+            <line x1={left} x2={width - right} y1={pointY(value)} y2={pointY(value)} />
+            <text textAnchor="end" x={left - 8} y={pointY(value) + 4}>{tickLabel(value)}</text>
+          </g>
+        ))}
+        <line className="developer-dashboard-chart-axis" x1={left} x2={width - right} y1={top + chartHeight} y2={top + chartHeight} />
+        <line className="developer-dashboard-chart-axis" x1={left} x2={left} y1={top} y2={top + chartHeight} />
         {series.map((metric) => {
-          const max = Math.max(1, ...samples.map((sample) => Number(sample[metric.key] || 0)));
           const points = samples.map((sample, index) => {
             const value = Number(sample[metric.key] || 0);
-            return `${pointX(index)},${top + chartHeight - (value / max) * chartHeight}`;
+            return `${pointX(index)},${pointY(value)}`;
           }).join(" ");
-          return <polyline key={metric.key} fill="none" points={points} stroke={metric.color} strokeWidth="2.5" />;
+          return (
+            <g key={metric.key}>
+              <polyline fill="none" points={points} stroke={metric.color} strokeWidth="2.5" />
+              {samples.map((sample, index) => {
+                const value = Number(sample[metric.key] || 0);
+                return <circle cx={pointX(index)} cy={pointY(value)} fill={metric.color} key={sample.at} r="3"><title>{`${metric.label}: ${value.toLocaleString()} — ${new Date(sample.at).toLocaleString()}`}</title></circle>;
+              })}
+            </g>
+          );
         })}
-        <text x="38" y={height - 10}>{new Date(samples[0].at).toLocaleTimeString()}</text>
-        <text textAnchor="end" x={width - 18} y={height - 10}>{new Date(samples[samples.length - 1].at).toLocaleTimeString()}</text>
+        {xTickIndexes.map((index) => <text key={index} textAnchor="middle" x={pointX(index)} y={height - 25}>{new Date(samples[index].at).toLocaleTimeString()}</text>)}
+        <text textAnchor="middle" x={(left + width - right) / 2} y={height - 4}>Time</text>
+        <text textAnchor="middle" transform={`translate(15 ${(top + chartHeight / 2)}) rotate(-90)`}>Value</text>
       </svg>
       <div className="developer-dashboard-chart-legend">
         {series.map((metric) => (
           <span key={metric.key}><i style={{ background: metric.color }} />{metric.label}: {Number(samples[samples.length - 1][metric.key] || 0).toLocaleString()}</span>
         ))}
       </div>
-      <p className="developer-dashboard-note">Cloud history samples every five minutes. Each series is scaled to its own recent range.</p>
+      <p className="developer-dashboard-note">Cloud history samples every five minutes. Hover a point for its exact value and timestamp.</p>
     </div>
   );
 }

@@ -5516,6 +5516,10 @@ button.user-avatar--clickable:focus-visible {
   stroke-width: 1;
 }
 
+.developer-dashboard-chart .developer-dashboard-chart-axis {
+  stroke: var(--text-tertiary);
+}
+
 .developer-dashboard-chart text {
   fill: var(--text-tertiary);
   font-size: 12px;
