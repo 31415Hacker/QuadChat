@@ -293,6 +293,8 @@ export default function DeveloperDashboard() {
   const [liveStats, setLiveStats] = useState(null);
   const [liveStatsError, setLiveStatsError] = useState("");
   const [isLoadingStats, setIsLoadingStats] = useState(false);
+  const [isApplyingDefaults, setIsApplyingDefaults] = useState(false);
+  const [defaultsMessage, setDefaultsMessage] = useState("");
   const isLoadingStatsRef = useRef(false);
   const lastActivityRef = useRef(Date.now());
 
@@ -315,6 +317,32 @@ export default function DeveloperDashboard() {
       setIsLoadingStats(false);
     }
   }, []);
+
+  const applyDefaultPreferences = useCallback(async () => {
+    if (isApplyingDefaults) return;
+    setIsApplyingDefaults(true);
+    setDefaultsMessage("");
+    try {
+      const { auth } = await import("../../firebase.js");
+      const token = await auth.currentUser?.getIdToken();
+      const response = await fetch("/api/migrate-user-settings", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token || ""}` }
+      });
+      const data = await responseData(response);
+      if (!response.ok) throw new Error(data.error || "Could not apply default preferences.");
+      setDefaultsMessage(
+        data.defaulted
+          ? `Applied cloud defaults to ${data.defaulted} account${data.defaulted === 1 ? "" : "s"}.`
+          : "Every account already has cloud preferences."
+      );
+      loadStats();
+    } catch (error) {
+      setDefaultsMessage(error.message || "Could not apply default preferences.");
+    } finally {
+      setIsApplyingDefaults(false);
+    }
+  }, [isApplyingDefaults, loadStats]);
 
   useEffect(() => {
     loadStats();
@@ -371,6 +399,13 @@ export default function DeveloperDashboard() {
             ["Messages", String(liveStats.firebase.messages)], ["Configured calls", String(liveStats.firebase.configuredCalls)],
             ["Moderation records", `${liveStats.firebase.badMessages} profanity; ${liveStats.firebase.spamIncidents} spam`]
           ]} />
+          <div className="settings-actions">
+            <button className="ghost-button" disabled={isApplyingDefaults} onClick={applyDefaultPreferences} type="button">
+              {isApplyingDefaults ? "Applying defaults…" : "Apply defaults to unmigrated accounts"}
+            </button>
+            <p className="developer-dashboard-note">Creates private cloud preferences only for accounts that do not have them. Default DM sound: Discord.</p>
+            {defaultsMessage ? <p className="developer-dashboard-note">{defaultsMessage}</p> : null}
+          </div>
           <ProviderMetricsChart history={liveStats.history} series={[
             { key: "messages", label: "Messages", color: "#a78bfa" },
             { key: "calls", label: "Calls", color: "#34d399" },

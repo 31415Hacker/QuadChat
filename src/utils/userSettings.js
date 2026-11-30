@@ -32,7 +32,7 @@ export function readLegacyUserSettings() {
     groupSoundsEnabled: localStorage.getItem("quadchat-group-sound-enabled") === "true",
     messageSoundVolume: number(storedMessageVolume, 0.2, 0, 1),
     ringtoneVolume: number(storedRingtoneVolume, 0.2, 0, 1),
-    messageSound: { kind: sound(localStorage.getItem("quadchat-dm-sound"), "android"), customUrl: localStorage.getItem("quadchat-dm-sound-custom") || "" },
+    messageSound: { kind: sound(localStorage.getItem("quadchat-dm-sound"), "discord"), customUrl: localStorage.getItem("quadchat-dm-sound-custom") || "" },
     callSound: { kind: sound(localStorage.getItem("quadchat-call-sound"), "default"), customUrl: localStorage.getItem("quadchat-call-sound-custom") || "" }
   };
 }
@@ -52,7 +52,7 @@ export function normalizeUserSettings(value = {}) {
     groupSoundsEnabled: boolean(value.groupSoundsEnabled, false),
     messageSoundVolume: number(value.messageSoundVolume, 0.2, 0, 1),
     ringtoneVolume: number(value.ringtoneVolume, 0.2, 0, 1),
-    messageSound: { kind: sound(value.messageSound?.kind, "android"), customUrl: typeof value.messageSound?.customUrl === "string" ? value.messageSound.customUrl : fallback.messageSound.customUrl },
+    messageSound: { kind: sound(value.messageSound?.kind, "discord"), customUrl: typeof value.messageSound?.customUrl === "string" ? value.messageSound.customUrl : fallback.messageSound.customUrl },
     callSound: { kind: sound(value.callSound?.kind, "default"), customUrl: typeof value.callSound?.customUrl === "string" ? value.callSound.customUrl : fallback.callSound.customUrl }
   };
 }

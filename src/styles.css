@@ -3220,6 +3220,34 @@ button.message-document-preview {
   color: var(--text-on-accent);
 }
 
+.screen-quality-control {
+  align-items: center;
+  color: var(--text-on-accent);
+  display: inline-flex;
+  font-size: 0.68rem;
+  font-weight: 700;
+  gap: 4px;
+}
+
+.screen-quality-control select {
+  background: rgba(0, 0, 0, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 5px;
+  color: inherit;
+  font: inherit;
+  padding: 3px;
+}
+
+.screen-quality-control--viewer {
+  color: var(--text-secondary);
+}
+
+.screen-quality-control--viewer select {
+  background: var(--bg-hover);
+  border-color: var(--border-color);
+  color: var(--text-primary);
+}
+
 .screen-view-video {
   background: #000;
   flex: 1;

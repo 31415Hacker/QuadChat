@@ -8,13 +8,12 @@ import {
   onDisconnect,
   push,
   onChildAdded,
-  onChildRemoved,
   update,
   remove
 } from "firebase/database";
 import { rtdb } from "../../firebase.js";
 import { notificationIcon, OPUS_BITRATE, rtcConfig } from "../constants.js";
-import { applyOpusBitrate, computeCapability } from "../utils/media.js";
+import { applyOpusBitrate } from "../utils/media.js";
 import { callApi } from "../utils/callApi.js";
 import { notifyPairedCallDevice, stopPairedCallRingtone } from "../utils/companionRelay.js";
 import {
@@ -148,18 +147,8 @@ export function useCalls({
     };
   }, [groupCallStatus, sessionUserId]);
 
-  const [p2pGroupCallStatus, setP2pGroupCallStatus] = useState("idle");
-  const [p2pGroupCallHostId, setP2pGroupCallHostId] = useState(null);
-  const [p2pGroupCallParticipants, setP2pGroupCallParticipants] = useState({});
-  const [p2pGroupCallLocalMuted, setP2pGroupCallLocalMuted] = useState(false);
   const [voiceMuteExpired, setVoiceMuteExpired] = useState(false);
   const [temporaryVoiceMuteExpired, setTemporaryVoiceMuteExpired] = useState(false);
-  const p2pGroupCallStreamRef = useRef(null);
-  const p2pGroupCallConnectionsRef = useRef({});
-  const p2pGroupCallAudioContainerRef = useRef(null);
-  const p2pGroupCallNodeRef = useRef(null);
-  const p2pGroupCallCleaningRef = useRef(false);
-  const p2pGroupCallUnsubsRef = useRef([]);
 
   useEffect(() => {
     callStatusRef.current = callStatus;
@@ -410,9 +399,6 @@ export function useCalls({
       groupCallCameraTrackRef.current = null;
     }
     removeCameraSenders(peerRef.current, cameraTrack);
-    Object.values(p2pGroupCallConnectionsRef.current).forEach((pc) =>
-      removeCameraSenders(pc, cameraTrack)
-    );
     stream.getTracks().forEach((track) => track.stop());
     localCameraStreamRef.current = null;
     setLocalCameraStream(null);
@@ -450,8 +436,6 @@ export function useCalls({
         groupCallCameraTrackRef.current = cameraTrack;
       } else if (peerRef.current) {
         peerRef.current.addTrack(cameraTrack, stream);
-      } else {
-        Object.values(p2pGroupCallConnectionsRef.current).forEach((pc) => pc.addTrack(cameraTrack, stream));
       }
 
       localCameraStreamRef.current = stream;
@@ -504,6 +488,54 @@ export function useCalls({
   const groupCallForcedMutedRef = useRef(false);
   const [groupCallMutes, setGroupCallMutes] = useState({});
   const groupCallMutesUnsubRef = useRef(null);
+  const [screenShareMaxQuality, setScreenShareMaxQuality] = useState("auto");
+  const [screenReceiveQuality, setScreenReceiveQuality] = useState("auto");
+  const remoteScreenPublicationRef = useRef(null);
+
+  function getAutoScreenShareQuality() {
+    const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    const cores = Number(navigator.hardwareConcurrency || 4);
+    const memory = Number(navigator.deviceMemory || 4);
+    const downlink = Number(connection?.downlink || 10);
+    const constrainedNetwork = ["slow-2g", "2g", "3g"].includes(connection?.effectiveType);
+    let gpuAvailable = Boolean(navigator.gpu);
+    if (!gpuAvailable) {
+      try {
+        const canvas = document.createElement("canvas");
+        gpuAvailable = Boolean(canvas.getContext("webgl2") || canvas.getContext("webgl"));
+      } catch (_) { /* capability hints are intentionally best-effort */ }
+    }
+    return constrainedNetwork || !gpuAvailable || cores <= 2 || memory <= 2 || downlink < 3
+      ? "low"
+      : cores < 6 || memory < 6 || downlink < 8
+        ? "medium"
+        : "high";
+  }
+
+  function resolveScreenShareProfile() {
+    const autoQuality = getAutoScreenShareQuality();
+    const quality = screenShareMaxQuality === "auto" ? autoQuality : screenShareMaxQuality;
+    return {
+      quality,
+      width: quality === "low" ? 640 : quality === "medium" ? 1280 : 1920,
+      height: quality === "low" ? 360 : quality === "medium" ? 720 : 1080,
+      maxBitrate: quality === "low" ? 1_500_000 : quality === "medium" ? 4_000_000 : 8_000_000,
+      label: quality === "low" ? "360p" : quality === "medium" ? "720p" : "1080p"
+    };
+  }
+
+  function applyScreenReceiveQuality(quality) {
+    const publication = remoteScreenPublicationRef.current;
+    if (!publication?.setVideoQuality) return;
+    // High remains adaptive: LiveKit can still select a smaller layer when
+    // bandwidth or the rendered video size requires it.
+    const selected = quality === "low" ? 0 : quality === "medium" ? 1 : 2;
+    publication.setVideoQuality(selected);
+  }
+
+  useEffect(() => {
+    applyScreenReceiveQuality(screenReceiveQuality);
+  }, [screenReceiveQuality]);
 
   useEffect(() => {
     const applyVoiceMute = (stream, setMuted) => {
@@ -515,7 +547,6 @@ export function useCalls({
     };
 
     applyVoiceMute(groupCallLocalStreamRef.current, setGroupCallLocalMuted);
-    applyVoiceMute(p2pGroupCallStreamRef.current, setP2pGroupCallLocalMuted);
   }, [voiceMuteActive, groupCallForcedMuted]);
 
   useEffect(() => {
@@ -675,6 +706,7 @@ export function useCalls({
     setRemoteStream(null);
     setRemoteCameraStream(null);
     setRemoteScreenStream(null);
+    remoteScreenPublicationRef.current = null;
     setScreenSharedByName(null);
     stopScreenShare();
     setCallStatus("idle");
@@ -1204,9 +1236,7 @@ export function useCalls({
       if (!shouldRequest) return;
       const reqPath = callNodeRef.current
         ? `calls/${callNodeRef.current.key}/screenShareRequest`
-        : p2pGroupCallNodeRef.current
-          ? `group-calls/${p2pGroupCallNodeRef.current.key}/screenShareRequest`
-          : null;
+        : null;
       if (reqPath) {
         const reqRef = rtdbRef(rtdb, reqPath);
         set(reqRef, { uid: user.uid, name: activeName }).catch(() => {});
@@ -1217,10 +1247,13 @@ export function useCalls({
     try {
       // `audio: true` makes browsers offer the "share this tab's audio"
       // checkbox when the caller selects a browser tab.
+      const profile = groupCallRoomRef.current ? resolveScreenShareProfile() : {
+        width: 1920, height: 1080, maxBitrate: 8_000_000
+      };
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: {
-          width: { ideal: 1920, max: 1920 },
-          height: { ideal: 1080, max: 1080 },
+          width: { ideal: profile.width, max: profile.width },
+          height: { ideal: profile.height, max: profile.height },
           frameRate: { ideal: 30, max: 30 }
         },
         audio: true
@@ -1241,25 +1274,18 @@ export function useCalls({
           set(rtdbRef(rtdb, `calls/${callNodeRef.current.key}/screenShareActive`), { name: activeName })
         );
       }
-      if (p2pGroupCallNodeRef.current) {
-        sharePresenceWrites.push(
-          set(rtdbRef(rtdb, `group-calls/${p2pGroupCallNodeRef.current.key}/screenShareActive`), { name: activeName })
-        );
-      }
       await Promise.all(sharePresenceWrites.map((write) => write.catch(() => {})));
 
       stream.getTracks().forEach((shareTrack) => {
         if (callStatus !== "idle" && peerRef.current) {
           optimizeScreenShareSender(peerRef.current.addTrack(shareTrack, stream));
         }
-        Object.values(p2pGroupCallConnectionsRef.current).forEach((pc) => {
-          try { optimizeScreenShareSender(pc.addTrack(shareTrack, stream)); } catch (_) {}
-        });
         if (groupCallRoomRef.current) {
           groupCallRoomRef.current.localParticipant.publishTrack(shareTrack, {
             source: shareTrack.kind === "audio" ? "screen_share_audio" : "screen_share",
             ...(shareTrack.kind === "video" ? {
-               videoEncoding: { maxBitrate: 8_000_000, maxFramerate: 30 }
+                simulcast: true,
+                videoEncoding: { maxBitrate: profile.maxBitrate, maxFramerate: 30 }
             } : {})
           }).catch((e) => console.error("[SCREEN] publish to LiveKit failed:", e));
         }
@@ -1282,10 +1308,6 @@ export function useCalls({
     if (callNodeRef.current) {
       set(rtdbRef(rtdb, `calls/${callNodeRef.current.key}/screenShareActive`), false).catch(() => {});
       set(rtdbRef(rtdb, `calls/${callNodeRef.current.key}/screenShareRequest`), null).catch(() => {});
-    }
-    if (p2pGroupCallNodeRef.current) {
-      set(rtdbRef(rtdb, `group-calls/${p2pGroupCallNodeRef.current.key}/screenShareActive`), false).catch(() => {});
-      set(rtdbRef(rtdb, `group-calls/${p2pGroupCallNodeRef.current.key}/screenShareRequest`), null).catch(() => {});
     }
     clearTimeout(screenShareRequestTimerRef.current);
     setScreenShareRequest(null);
@@ -1356,422 +1378,6 @@ export function useCalls({
         cleanupGroupCall();
       }
     }, 10 * 60 * 1000);
-  }
-
-  function cleanupP2PGroupCall() {
-    if (p2pGroupCallCleaningRef.current) return;
-    p2pGroupCallCleaningRef.current = true;
-    cleanupRemoteNoiseSuppression();
-
-    p2pGroupCallUnsubsRef.current.forEach((fn) => fn());
-    p2pGroupCallUnsubsRef.current = [];
-
-    Object.values(p2pGroupCallConnectionsRef.current).forEach((pc) => {
-      pc.close();
-    });
-    p2pGroupCallConnectionsRef.current = {};
-
-    if (p2pGroupCallStreamRef.current) {
-      p2pGroupCallStreamRef.current.getTracks().forEach((t) => t.stop());
-      p2pGroupCallStreamRef.current = null;
-    }
-    stopCamera();
-    currentOutgoingTrackRef.current = null;
-
-    if (p2pGroupCallAudioContainerRef.current) {
-      p2pGroupCallAudioContainerRef.current.querySelectorAll("audio").forEach((el) => {
-        el.srcObject = null;
-        el.remove();
-      });
-    }
-
-    if (p2pGroupCallNodeRef.current) {
-      remove(p2pGroupCallNodeRef.current).catch(() => {});
-      p2pGroupCallNodeRef.current = null;
-    }
-
-    setP2pGroupCallParticipants({});
-    setP2pGroupCallHostId(null);
-    setP2pGroupCallLocalMuted(false);
-    setRemoteScreenStream(null);
-    setRemoteCameraStream(null);
-    setScreenSharedByName(null);
-    stopScreenShare();
-    setP2pGroupCallStatus("idle");
-    p2pGroupCallCleaningRef.current = false;
-  }
-
-  function createP2PConnection(remoteUid, callKey) {
-    const pc = new RTCPeerConnection(rtcConfig);
-    const connId = [sessionUserId, remoteUid].sort().join("_");
-    let renegotiating = false;
-
-    if (p2pGroupCallStreamRef.current) {
-      p2pGroupCallStreamRef.current.getTracks().forEach((t) => pc.addTrack(t, p2pGroupCallStreamRef.current));
-    }
-    if (localCameraStreamRef.current) {
-      localCameraStreamRef.current.getTracks().forEach((t) => pc.addTrack(t, localCameraStreamRef.current));
-    }
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach((track) => {
-        optimizeScreenShareSender(pc.addTrack(track, screenStreamRef.current));
-      });
-    }
-
-    pc.onicecandidate = (e) => {
-      if (e.candidate) {
-        set(
-          rtdbRef(rtdb, `group-calls/${callKey}/connections/${connId}/candidates_${sessionUserId}/${Date.now()}`),
-          e.candidate.toJSON()
-        ).catch(() => {});
-      }
-    };
-
-    pc.ontrack = (e) => {
-      if (e.track.kind === "video") {
-        if (remoteScreenShareActiveRef.current) {
-          console.log("[P2P] ontrack — screen video from", remoteUid);
-          setRemoteScreenStream(e.streams[0]);
-          e.track.onmute = clearRemoteScreenShare;
-          e.track.onended = clearRemoteScreenShare;
-        } else {
-          setRemoteCameraStream(e.streams[0]);
-          e.track.onmute = () => setRemoteCameraStream(null);
-          e.track.onended = () => setRemoteCameraStream(null);
-        }
-      } else {
-        const audio = document.createElement("audio");
-        audio.srcObject = e.streams[0];
-        audio.autoplay = true;
-        audio.setAttribute("data-p2p-participant", remoteUid);
-        p2pGroupCallAudioContainerRef.current?.appendChild(audio);
-        if (e.streams[0]?.getVideoTracks().length) {
-          console.log("[P2P] ontrack — screen audio from", remoteUid);
-          audio.setAttribute("data-p2p-screen-share", "true");
-          e.track.onended = () => {
-            audio.srcObject = null;
-            audio.remove();
-          };
-        }
-      }
-    };
-
-    pc.onnegotiationneeded = async () => {
-      if (renegotiating) return;
-      renegotiating = true;
-      try {
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        const reofferRef = rtdbRef(rtdb, `group-calls/${callKey}/connections/${connId}/renego/offer_${sessionUserId}`);
-        await set(reofferRef, { type: offer.type, sdp: offer.sdp });
-        const reanswerRef = rtdbRef(rtdb, `group-calls/${callKey}/connections/${connId}/renego/answer_${sessionUserId}`);
-        const unsub = onValue(reanswerRef, async (snap) => {
-          const val = snap.val();
-          if (val && val.type) {
-            unsub();
-            try {
-              await pc.setRemoteDescription(new RTCSessionDescription(val));
-            } catch (e) {
-              console.error("[P2P-RENEGO] setRemoteDescription failed:", e);
-            }
-            renegotiating = false;
-          }
-        });
-        p2pGroupCallUnsubsRef.current.push(unsub);
-      } catch (e) {
-        console.error("[P2P-RENEGO] createOffer failed:", e);
-        renegotiating = false;
-      }
-    };
-
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
-        p2pGroupCallAudioContainerRef.current?.querySelectorAll(
-          `[data-p2p-participant="${remoteUid}"]`
-        ).forEach((el) => { el.srcObject = null; el.remove(); });
-        delete p2pGroupCallConnectionsRef.current[remoteUid];
-      }
-    };
-
-    p2pGroupCallConnectionsRef.current[remoteUid] = pc;
-    return pc;
-  }
-
-  function listenForRemoteCandidates(remoteUid, callKey, pc) {
-    const connId = [sessionUserId, remoteUid].sort().join("_");
-    const candidatePath = `group-calls/${callKey}/connections/${connId}/candidates_${remoteUid}`;
-    const unsub = onChildAdded(rtdbRef(rtdb, candidatePath), (snap) => {
-      if (pc.remoteDescription && snap.val()) {
-        pc.addIceCandidate(new RTCIceCandidate(snap.val())).catch(() => {});
-      }
-    });
-    p2pGroupCallUnsubsRef.current.push(unsub);
-  }
-
-  function listenForP2PRenego(remoteUid, callKey, pc) {
-    const connId = [sessionUserId, remoteUid].sort().join("_");
-    const renegoOfferPath = `group-calls/${callKey}/connections/${connId}/renego/offer_${remoteUid}`;
-    let handlingRenego = false;
-    const unsub = onValue(rtdbRef(rtdb, renegoOfferPath), async (snap) => {
-      const val = snap.val();
-      if (!val || !val.type || handlingRenego) return;
-      handlingRenego = true;
-      try {
-        if (pc.signalingState !== "stable") {
-          await pc.setLocalDescription({ type: "rollback" });
-        }
-        await pc.setRemoteDescription(new RTCSessionDescription(val));
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        const reanswerRef = rtdbRef(rtdb, `group-calls/${callKey}/connections/${connId}/renego/answer_${remoteUid}`);
-        await set(reanswerRef, { type: answer.type, sdp: answer.sdp });
-      } catch (e) {
-        console.error("[P2P-RENEGO] handling offer failed:", e);
-      }
-      handlingRenego = false;
-    });
-    p2pGroupCallUnsubsRef.current.push(unsub);
-  }
-
-  async function negotiateP2PConnection(remoteUid, callKey) {
-    const connId = [sessionUserId, remoteUid].sort().join("_");
-    const connRef = rtdbRef(rtdb, `group-calls/${callKey}/connections/${connId}`);
-
-    return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        console.error(`[P2P-NEGO] timeout ${sessionUserId}→${remoteUid}`);
-        unsub();
-        reject(new Error("negotiation timeout"));
-      }, 20000);
-
-      let done = false;
-
-      const unsub = onValue(connRef, async (snap) => {
-        if (done) return;
-        const data = snap.val();
-        if (!data) {
-          if (sessionUserId > remoteUid) {
-            const pc = createP2PConnection(remoteUid, callKey);
-            listenForRemoteCandidates(remoteUid, callKey, pc);
-            listenForP2PRenego(remoteUid, callKey, pc);
-            console.log(`[P2P-NEGO] ${sessionUserId}→${remoteUid}: writing offer (empty node)`);
-            const offer = applyOpusBitrate(await pc.createOffer(), OPUS_BITRATE);
-            await pc.setLocalDescription(offer);
-            await update(connRef, { offer: { type: offer.type, sdp: offer.sdp } });
-          }
-          return;
-        }
-
-        console.log(`[P2P-NEGO] ${sessionUserId}→${remoteUid}: offer=${!!data.offer} answer=${!!data.answer} higher=${sessionUserId > remoteUid}`);
-
-        if (data.offer && data.answer && !done) {
-          done = true;
-          clearTimeout(timeout);
-          unsub();
-          resolve();
-          return;
-        }
-
-        if (sessionUserId > remoteUid) {
-          if (!data.offer) {
-            const pc = createP2PConnection(remoteUid, callKey);
-            listenForRemoteCandidates(remoteUid, callKey, pc);
-            listenForP2PRenego(remoteUid, callKey, pc);
-            console.log(`[P2P-NEGO] ${sessionUserId}→${remoteUid}: writing offer`);
-            const offer = applyOpusBitrate(await pc.createOffer(), OPUS_BITRATE);
-            await pc.setLocalDescription(offer);
-            await update(connRef, { offer: { type: offer.type, sdp: offer.sdp } });
-          }
-        } else {
-          if (data.offer && !data.answer) {
-            console.log(`[P2P-NEGO] ${sessionUserId}→${remoteUid}: writing answer`);
-            const pc = createP2PConnection(remoteUid, callKey);
-            listenForRemoteCandidates(remoteUid, callKey, pc);
-            listenForP2PRenego(remoteUid, callKey, pc);
-            await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
-            const answer = applyOpusBitrate(await pc.createAnswer(), OPUS_BITRATE);
-            await pc.setLocalDescription(answer);
-            await update(connRef, { answer: { type: answer.type, sdp: answer.sdp } });
-          }
-        }
-      });
-    });
-  }
-
-  async function connectToPeer(uid, callKey) {
-    if (uid === sessionUserId || p2pGroupCallConnectionsRef.current[uid]) return;
-    await negotiateP2PConnection(uid, callKey);
-  }
-
-  async function ensureP2PAudioStream() {
-    if (p2pGroupCallStreamRef.current) return;
-    try {
-      const stream = await acquireMicStream();
-      p2pGroupCallStreamRef.current = stream;
-      if (voiceMuteActive) {
-        stream.getAudioTracks().forEach((track) => { track.enabled = false; });
-        setP2pGroupCallLocalMuted(true);
-      }
-      Object.values(p2pGroupCallConnectionsRef.current).forEach((pc) => {
-        stream.getTracks().forEach((t) => pc.addTrack(t, stream));
-      });
-    } catch (e) {
-      console.error("[P2P] getUserMedia failed:", e);
-    }
-  }
-
-  async function joinP2PGroupCall() {
-    if (p2pGroupCallStatus !== "idle" || p2pGroupCallCleaningRef.current) return;
-    setP2pGroupCallStatus("connecting");
-
-    try {
-      if (callStatus !== "idle") cleanupCall();
-
-      const callKey = "global_p2p";
-      const capability = computeCapability();
-      const now = Date.now();
-
-      const callRef = rtdbRef(rtdb, `group-calls/${callKey}`);
-      const myParticipantRef = rtdbRef(rtdb, `group-calls/${callKey}/participants/${sessionUserId}`);
-
-      await update(callRef, { createdAt: now });
-      await set(myParticipantRef, {
-        name: activeName,
-        capability,
-        joinedAt: now,
-      });
-      onDisconnect(myParticipantRef).remove();
-      p2pGroupCallNodeRef.current = callRef;
-
-      const snap = await rtdbGet(callRef);
-      const existingParticipants = snap.val()?.participants || {};
-
-      console.log(`[P2P-JOIN] participants keys=${Object.keys(existingParticipants)} now=${now} gotStream=${!!p2pGroupCallStreamRef.current}`);
-      const otherUids = Object.keys(existingParticipants).filter((uid) => uid !== sessionUserId);
-
-      const allCaps = { ...existingParticipants };
-      allCaps[sessionUserId] = { capability, name: activeName };
-      const hostUid = Object.keys(allCaps).reduce((best, uid) =>
-        (allCaps[uid]?.capability || 0) > (allCaps[best]?.capability || 0) ? uid : best
-      );
-      setP2pGroupCallHostId(hostUid);
-      const { [sessionUserId]: _self, ...otherParticipants } = existingParticipants;
-      setP2pGroupCallParticipants(otherParticipants);
-
-      if (otherUids.length === 0) {
-        setP2pGroupCallStatus("connected");
-      } else {
-        await ensureP2PAudioStream();
-        for (const uid of otherUids) {
-          await connectToPeer(uid, callKey);
-        }
-        setP2pGroupCallStatus("connected");
-      }
-
-      const unsubAdded = onChildAdded(
-        rtdbRef(rtdb, `group-calls/${callKey}/participants`),
-        async (snap) => {
-          const uid = snap.key;
-          if (uid === sessionUserId || p2pGroupCallConnectionsRef.current[uid]) return;
-          const pData = snap.val();
-          setP2pGroupCallParticipants((prev) => ({ ...prev, [uid]: pData }));
-          await ensureP2PAudioStream();
-          connectToPeer(uid, callKey);
-        }
-      );
-      p2pGroupCallUnsubsRef.current.push(unsubAdded);
-
-      const unsubRemoved = onChildRemoved(
-        rtdbRef(rtdb, `group-calls/${callKey}/participants`),
-        (snap) => {
-          const uid = snap.key;
-          const pData = snap.val();
-          if (uid === sessionUserId) {
-            if (!p2pGroupCallCleaningRef.current && typeof Notification !== "undefined") {
-              try { new Notification("QuadChat", { body: "You have disconnected from the group call. You may be lagging." }); } catch (_) {}
-            }
-            return;
-          }
-          const displayName = pData?.name || uid;
-          if (typeof Notification !== "undefined") {
-            try { new Notification("QuadChat", { body: `${displayName} has left the group call.` }); } catch (_) {}
-          }
-          pushInAppNotification({
-            type: "call",
-            channelId: null,
-            channelLabel: null,
-            senderName: displayName,
-            body: "has left the group call",
-            id: `call-leave-${callKey}-${uid}`
-          });
-          setP2pGroupCallParticipants((prev) => {
-            const { [uid]: _, ...rest } = prev;
-            return rest;
-          });
-          if (p2pGroupCallConnectionsRef.current[uid]) {
-            p2pGroupCallConnectionsRef.current[uid].close();
-            delete p2pGroupCallConnectionsRef.current[uid];
-          }
-          p2pGroupCallAudioContainerRef.current?.querySelectorAll(
-            `[data-p2p-participant="${uid}"]`
-          ).forEach((el) => { el.srcObject = null; el.remove(); });
-        }
-      );
-      p2pGroupCallUnsubsRef.current.push(unsubRemoved);
-
-      const p2pScreenShareRef = rtdbRef(rtdb, `group-calls/${callKey}/screenShareActive`);
-      const unsubP2pScreen = onValue(p2pScreenShareRef, (snap) => {
-        const val = snap.val();
-        if (val && typeof val === "object") {
-          remoteScreenShareActiveRef.current = true;
-          setScreenSharedByName(val.name);
-        } else {
-          remoteScreenShareActiveRef.current = false;
-          clearRemoteScreenShare();
-        }
-      });
-      p2pGroupCallUnsubsRef.current.push(unsubP2pScreen);
-
-      const p2pScreenShareReqRef = rtdbRef(rtdb, `group-calls/${callKey}/screenShareRequest`);
-      const unsubP2pScreenReq = onValue(p2pScreenShareReqRef, (snap) => {
-        const val = snap.val();
-        if (val && val.uid && val.uid !== user.uid && isSharingScreenRef.current) {
-          setScreenShareRequest(val);
-          clearTimeout(screenShareRequestTimerRef.current);
-          screenShareRequestTimerRef.current = setTimeout(() => {
-            set(p2pScreenShareReqRef, null).catch(() => {});
-            setScreenShareRequest(null);
-          }, 5000);
-        } else if (!val) {
-          setScreenShareRequest(null);
-          clearTimeout(screenShareRequestTimerRef.current);
-        }
-      });
-      p2pGroupCallUnsubsRef.current.push(unsubP2pScreenReq);
-    } catch (e) {
-      console.error("[P2P-GROUP-CALL] join error:", e);
-      cleanupP2PGroupCall();
-    }
-  }
-
-  function leaveP2PGroupCall() {
-    cleanupP2PGroupCall();
-  }
-
-  function toggleP2PGroupCallMute() {
-    if (p2pGroupCallStreamRef.current) {
-      const audioTrack = p2pGroupCallStreamRef.current.getAudioTracks()[0];
-      if (audioTrack) {
-        if (lockedVoiceMuteActive && !audioTrack.enabled) return;
-        if (!audioTrack.enabled && isVoiceTemporarilyMuted) {
-          onTemporaryVoiceUnmute?.();
-        }
-        audioTrack.enabled = !audioTrack.enabled;
-        setP2pGroupCallLocalMuted(!audioTrack.enabled);
-      }
-    } else {
-      setP2pGroupCallLocalMuted((prev) => !prev);
-    }
   }
 
   useEffect(() => {
@@ -1908,6 +1514,8 @@ export function useCalls({
           const isScreen = String(publication.source || "").includes("screen");
           if (isScreen) {
             console.log("[LIVEKIT] subscribed to screen video from", participant.identity);
+            remoteScreenPublicationRef.current = publication;
+            applyScreenReceiveQuality(screenReceiveQuality);
             setRemoteScreenStream(stream);
             setScreenSharedByName(participant.name || participant.identity);
             track.onMuted = clearRemoteScreenShare;
@@ -1949,6 +1557,7 @@ export function useCalls({
       room.on(RoomEvent.TrackUnsubscribed, (track, publication, participant) => {
         if (track.kind === "video") {
           if (String(publication.source || "").includes("screen")) {
+            remoteScreenPublicationRef.current = null;
             clearRemoteScreenShare();
           } else {
             setGroupCallVideoStreams((prev) => {
@@ -2133,10 +1742,6 @@ export function useCalls({
   }
 
   function leaveGroupCall() {
-    if (p2pGroupCallStatus === "connected") {
-      leaveP2PGroupCall();
-      return;
-    }
     cleanupGroupCall();
   }
 
@@ -2204,11 +1809,11 @@ export function useCalls({
     createGroupCall,
     deleteGroupCall,
     joinSessionGroupCall,
-    p2pGroupCallStatus,
-    p2pGroupCallHostId,
-    p2pGroupCallParticipants,
-    p2pGroupCallLocalMuted,
-    p2pGroupCallAudioContainerRef,
+    screenShareMaxQuality,
+    setScreenShareMaxQuality,
+    screenShareAutoQuality: getAutoScreenShareQuality(),
+    screenReceiveQuality,
+    setScreenReceiveQuality,
     startCall,
     answerCall,
     rejectCall,
@@ -2222,9 +1827,6 @@ export function useCalls({
     joinGroupCall,
     leaveGroupCall,
     inviteToGroupCall,
-    setGroupCallParticipantMute,
-    joinP2PGroupCall,
-    leaveP2PGroupCall,
-    toggleP2PGroupCallMute
+    setGroupCallParticipantMute
   };
 }

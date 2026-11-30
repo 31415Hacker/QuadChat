@@ -96,8 +96,6 @@ export function ActiveCallBar({
 
 export function GroupCallBar({
   audioContainerRef,
-  isP2P,
-  hostId,
   participants,
   remoteScreenStream,
   isSharingScreen,
@@ -113,18 +111,29 @@ export function GroupCallBar({
   cameraEnabled,
   toggleCamera,
   noiseMode,
-  onCycleNoiseMode
+  onCycleNoiseMode,
+  screenShareMaxQuality,
+  setScreenShareMaxQuality,
+  screenShareAutoQuality
 }) {
   return (
     <div className="active-call-bar group-call-bar">
       <div ref={audioContainerRef} style={{ display: "none" }} />
       <div className="active-call-info">
         <Users size={15} />
-        {isP2P && hostId ? <span className="p2p-call-host-indicator" title="P2P host">📡</span> : null}
         <span>Group call — <strong>{Object.keys(participants).length + 1}</strong> participant{Object.keys(participants).length + 1 === 1 ? "" : "s"}</span>
       </div>
       <div className="active-call-actions">
         <NoiseModeButton noiseMode={noiseMode} onCycleNoiseMode={onCycleNoiseMode} />
+        <label className="screen-quality-control">
+          <span>Max</span>
+          <select value={screenShareMaxQuality} onChange={(event) => setScreenShareMaxQuality(event.target.value)} aria-label="Maximum screen share quality" title={isSharingScreen ? "Stop sharing to change the maximum quality." : "Maximum quality for your next screen share."} disabled={isSharingScreen}>
+            <option value="auto">Auto ({screenShareAutoQuality === "low" ? "360p" : screenShareAutoQuality === "medium" ? "720p" : "1080p"})</option>
+            <option value="low">360p</option>
+            <option value="medium">720p</option>
+            <option value="high">1080p</option>
+          </select>
+        </label>
         <button className="call-action-btn" type="button" onClick={toggleCamera} title={cameraEnabled ? "Turn camera off" : "Turn camera on"}>
           {cameraEnabled ? <Camera size={16} /> : <CameraOff size={16} />}
         </button>
@@ -177,11 +186,29 @@ export function GroupCallBar({
   );
 }
 
-export function ScreenViewer({ screenSharedByName, onBack, screenVideoRef }) {
+export function ScreenViewer({
+  screenSharedByName,
+  onBack,
+  screenVideoRef,
+  canSelectQuality,
+  screenReceiveQuality,
+  setScreenReceiveQuality
+}) {
   return (
     <div className="screen-view-container">
       <div className="screen-view-header">
         <span>{screenSharedByName ? `${screenSharedByName}'s screen` : "Screen share"}</span>
+        {canSelectQuality ? (
+          <label className="screen-quality-control screen-quality-control--viewer">
+            <span>Receive</span>
+            <select value={screenReceiveQuality} onChange={(event) => setScreenReceiveQuality(event.target.value)} aria-label="Preferred screen share quality">
+              <option value="auto">Auto</option>
+              <option value="low">360p</option>
+              <option value="medium">720p</option>
+              <option value="high">1080p</option>
+            </select>
+          </label>
+        ) : null}
         <button className="screen-view-close-btn" type="button" onClick={onBack}>
           Back to chat
         </button>

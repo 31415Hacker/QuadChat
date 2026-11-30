@@ -4,20 +4,20 @@ const SOUNDS = {
 };
 
 let customSoundUrl = "";
-let soundType = "android";
+let soundType = "discord";
 let messageVolume = 0.2;
 
 export function setDmSoundPreference({ kind, customUrl, volume } = {}) {
-  soundType = kind || "android";
+  soundType = kind || "discord";
   customSoundUrl = customUrl || "";
   messageVolume = Number.isFinite(Number(volume)) ? Math.max(0, Math.min(1, Number(volume))) : 0.2;
 }
 
 function getDmSoundSrc() {
   if (soundType === "custom") {
-    return customSoundUrl || SOUNDS.android;
+    return customSoundUrl || SOUNDS.discord;
   }
-  return SOUNDS[soundType] || SOUNDS.android;
+  return SOUNDS[soundType] || SOUNDS.discord;
 }
 
 function getMessageVolume() {

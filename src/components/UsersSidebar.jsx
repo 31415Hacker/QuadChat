@@ -19,8 +19,6 @@ export default function UsersSidebar({
   isCurrentUserAdmin,
   groupCallStatus,
   groupCallParticipants,
-  p2pGroupCallStatus,
-  p2pGroupCallParticipants,
   showSidebarClock,
   showSidebarSeconds,
   previewAvatar,
@@ -88,9 +86,7 @@ export default function UsersSidebar({
           const userActive = isSelf || onlineUsers.has(profile.id);
           const canReceiveCall = userActive || companionConnectedUserIds.has(profile.id);
           const statusMode = userActive ? "active" : (theirMode === "busy" || theirMode === "away" ? theirMode : "offline");
-           const isInGroupCall =
-            (groupCallStatus === "connected" && groupCallParticipants[profile.id]) ||
-             (p2pGroupCallStatus === "connected" && p2pGroupCallParticipants[profile.id]);
+          const isInGroupCall = groupCallStatus === "connected" && groupCallParticipants[profile.id];
            const game = richPresence?.[profile.id];
            const gameDetails = game ? [game.name, game.version, game.detail].filter(Boolean).join(" · ") : "";
           return (

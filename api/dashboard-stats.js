@@ -239,20 +239,17 @@ export default async function handler(req, res) {
     }
     const store = getFirestore(app);
     const database = getDatabase(app);
-    const migratedSettingsQuery = store.collection("user-settings").where("migrationVersion", "==", 1);
     const [cloudflareConnection, vercelConnection, githubConnection] = await Promise.all([
       getProviderConnection(store, "cloudflare"),
       getProviderConnection(store, "vercel"),
       getProviderConnection(store, "github")
     ]);
-    const [users, messages, badMessages, spamIncidents, directory, migratedSettings, migratedSettingsDocs, cloudinary, livekit, cloudflare, vercel, github] = await Promise.all([
+    const [users, messages, badMessages, spamIncidents, directory, cloudinary, livekit, cloudflare, vercel, github] = await Promise.all([
       store.collection("users").count().get(),
       store.collectionGroup("messages").count().get(),
       store.collection("bad-messages").count().get(),
       store.collection("spam-incidents").count().get(),
       database.ref("call-directory").get(),
-      migratedSettingsQuery.count().get(),
-      migratedSettingsQuery.limit(50).get(),
       cloudinaryUsage().catch((error) => unavailable(error.message)),
       liveKitUsage().catch((error) => unavailable(error.message)),
       cloudflareUsage(cloudflareConnection).catch((error) => unavailable(`Cloudflare: ${error.message}`)),
@@ -260,16 +257,6 @@ export default async function handler(req, res) {
       githubUsage(store, githubConnection).catch((error) => unavailable(`GitHub: ${error.message}`))
     ]);
     const calls = directory.val() || {};
-    const migratedUsers = await Promise.all(migratedSettingsDocs.docs.map(async (settings) => {
-      const profile = await store.doc(`users/${settings.id}`).get();
-      const data = profile.data() || {};
-      return {
-        uid: settings.id,
-        name: data.name || data.displayName || data.email || settings.id,
-        migratedAt: settings.data().migratedAt?.toDate?.().toISOString() || null
-      };
-    }));
-    migratedUsers.sort((a, b) => String(b.migratedAt || "").localeCompare(String(a.migratedAt || "")));
     const history = await recordDashboardMetrics(store, {
       users: users.data().count,
       messages: messages.data().count,
@@ -292,9 +279,7 @@ export default async function handler(req, res) {
         messages: messages.data().count,
         badMessages: badMessages.data().count,
         spamIncidents: spamIncidents.data().count,
-        configuredCalls: Object.values(calls).filter((call) => !call?.deleting).length,
-        settingsMigrated: migratedSettings.data().count,
-        migrationUsers: migratedUsers
+        configuredCalls: Object.values(calls).filter((call) => !call?.deleting).length
       },
       cloudinary,
       livekit,

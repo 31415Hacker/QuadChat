@@ -250,7 +250,7 @@ export default function App() {
     return stored !== null ? stored === "dark" : true;
   });
   const [dmSoundType, setDmSoundType] = useState(() => {
-    return localStorage.getItem("quadchat-dm-sound") || "android";
+    return localStorage.getItem("quadchat-dm-sound") || "discord";
   });
   const [callSoundType, setCallSoundType] = useState(() => {
     return localStorage.getItem("quadchat-call-sound") || "default";
@@ -601,11 +601,11 @@ export default function App() {
     groupCallLocalMuted,
     groupCallAudioContainerRef,
     groupCallMutes,
-    p2pGroupCallStatus,
-    p2pGroupCallHostId,
-    p2pGroupCallParticipants,
-    p2pGroupCallLocalMuted,
-    p2pGroupCallAudioContainerRef,
+    screenShareMaxQuality,
+    setScreenShareMaxQuality,
+    screenShareAutoQuality,
+    screenReceiveQuality,
+    setScreenReceiveQuality,
     startCall,
     answerCall,
     rejectCall,
@@ -623,10 +623,7 @@ export default function App() {
     createGroupCall,
     deleteGroupCall,
     inviteToGroupCall,
-    joinSessionGroupCall,
-    joinP2PGroupCall,
-    leaveP2PGroupCall,
-    toggleP2PGroupCallMute
+    joinSessionGroupCall
   } = useCalls({
     sessionUserId,
     activeName,
@@ -668,8 +665,6 @@ export default function App() {
           toggleCallMute();
         } else if (groupCallStatus === "connected") {
           toggleGroupCallMute();
-        } else if (p2pGroupCallStatus === "connected") {
-          toggleP2PGroupCallMute();
         }
       } finally {
         removeCommand();
@@ -680,10 +675,8 @@ export default function App() {
     sessionUserId,
     callStatus,
     groupCallStatus,
-    p2pGroupCallStatus,
     toggleCallMute,
-    toggleGroupCallMute,
-    toggleP2PGroupCallMute
+    toggleGroupCallMute
   ]);
 
   const cycleNoiseMode = useCallback(() => {
@@ -4251,7 +4244,6 @@ export default function App() {
             {groupCallStatus === "connected" ? (
               <GroupCallBar
                 audioContainerRef={groupCallAudioContainerRef}
-                isP2P={false}
                 participants={groupCallParticipants}
                 remoteScreenStream={remoteScreenStream}
                 isSharingScreen={isSharingScreen}
@@ -4268,34 +4260,18 @@ export default function App() {
                 toggleCamera={toggleCamera}
                 noiseMode={noiseMode}
                 onCycleNoiseMode={cycleNoiseMode}
-              />
-            ) : p2pGroupCallStatus === "connected" ? (
-              <GroupCallBar
-                audioContainerRef={p2pGroupCallAudioContainerRef}
-                isP2P
-                hostId={p2pGroupCallHostId}
-                participants={p2pGroupCallParticipants}
-                remoteScreenStream={remoteScreenStream}
-                isSharingScreen={isSharingScreen}
-                viewingScreen={viewingScreen}
-                setViewingScreen={setViewingScreen}
-                localMuted={p2pGroupCallLocalMuted}
-                toggleMute={toggleP2PGroupCallMute}
-                toggleScreenShare={toggleScreenShare}
-                onLeave={leaveP2PGroupCall}
-                cameraEnabled={Boolean(localCameraStream)}
-                toggleCamera={toggleCamera}
-                noiseMode={noiseMode}
-                onCycleNoiseMode={cycleNoiseMode}
+                screenShareMaxQuality={screenShareMaxQuality}
+                setScreenShareMaxQuality={setScreenShareMaxQuality}
+                screenShareAutoQuality={screenShareAutoQuality}
               />
             ) : null}
 
             <div className="chat-body">
               {callsView ? (
                 <CallStage
-                  active={callStatus === "connected" || callStatus === "calling" || groupCallStatus === "connected" || p2pGroupCallStatus === "connected"}
+                  active={callStatus === "connected" || callStatus === "calling" || groupCallStatus === "connected"}
                   activeName={activeName}
-                  callMuted={callMuted || groupCallLocalMuted || p2pGroupCallLocalMuted}
+                  callMuted={callMuted || groupCallLocalMuted}
                   callPartnerName={callStatus === "connected" || callStatus === "calling" ? callPartnerName : ""}
                   callPartnerId={callStatus === "connected" || callStatus === "calling" ? callPartnerId : null}
                   profiles={profiles}
@@ -4304,7 +4280,7 @@ export default function App() {
                     ...groupCallSpeaking,
                     ...(callStatus === "connected" ? { private: callSpeaking.remote, [sessionUserId]: callSpeaking.local } : {})
                   }}
-                  groupParticipants={groupCallStatus === "connected" ? groupCallParticipants : p2pGroupCallParticipants}
+                  groupParticipants={groupCallParticipants}
                   groupVideoStreams={groupCallVideoStreams}
                   localCameraStream={localCameraStream}
                   localScreenStream={localScreenStream}
@@ -4318,6 +4294,9 @@ export default function App() {
                   screenSharedByName={screenSharedByName}
                   onBack={() => setViewingScreen(false)}
                   screenVideoRef={screenVideoRef}
+                  screenReceiveQuality={screenReceiveQuality}
+                  setScreenReceiveQuality={setScreenReceiveQuality}
+                  canSelectQuality={groupCallStatus === "connected"}
                 />
               ) : (
                 <div className="messages" ref={messagesContainerRef} role="log" aria-live="polite">
@@ -4389,8 +4368,6 @@ export default function App() {
                   isCurrentUserAdmin={isCurrentUserAdmin}
                   groupCallStatus={groupCallStatus}
                   groupCallParticipants={groupCallParticipants}
-                  p2pGroupCallStatus={p2pGroupCallStatus}
-                  p2pGroupCallParticipants={p2pGroupCallParticipants}
                    showSidebarClock={showSidebarClock}
                    showSidebarSeconds={showSidebarSeconds}
                    previewAvatar={setAvatarPreview}
