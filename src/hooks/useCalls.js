@@ -21,6 +21,11 @@ import {
   normalizeNoiseMode
 } from "../utils/noiseSuppression.js";
 
+const GROUP_CALL_RECOVERY_KEY = "quadchat:group-call-recovery";
+const GROUP_CALL_RECOVERY_MAX_AGE_MS = 15 * 60 * 1000;
+const PRIVATE_CALL_RECOVERY_KEY = "quadchat:private-call-recovery";
+const PRIVATE_CALL_RECOVERY_MAX_AGE_MS = 30 * 1000;
+
 export function useCalls({
   sessionUserId,
   activeName,
@@ -95,8 +100,41 @@ export function useCalls({
   const groupCallPresenceRef = useRef(null);
   const groupCallLeaseRef = useRef(null);
   const refreshCallsRef = useRef(null);
+  const groupCallRecoveryAttemptedRef = useRef(false);
+  const privateCallRecoveryAttemptedRef = useRef(false);
 
   const [activeCalls, setActiveCalls] = useState([]);
+
+  function rememberGroupCall(callKey) {
+    try {
+      sessionStorage.setItem(GROUP_CALL_RECOVERY_KEY, JSON.stringify({
+        callKey,
+        userId: sessionUserId,
+        savedAt: Date.now()
+      }));
+    } catch (_) { /* storage can be unavailable in private browsing */ }
+  }
+
+  function forgetGroupCallRecovery() {
+    try { sessionStorage.removeItem(GROUP_CALL_RECOVERY_KEY); } catch (_) { /* ignore */ }
+  }
+
+  function rememberPrivateCall(callKey, partnerId, partnerName, isCaller) {
+    try {
+      sessionStorage.setItem(PRIVATE_CALL_RECOVERY_KEY, JSON.stringify({
+        callKey,
+        partnerId,
+        partnerName,
+        isCaller,
+        userId: sessionUserId,
+        savedAt: Date.now()
+      }));
+    } catch (_) { /* storage can be unavailable in private browsing */ }
+  }
+
+  function forgetPrivateCallRecovery() {
+    try { sessionStorage.removeItem(PRIVATE_CALL_RECOVERY_KEY); } catch (_) { /* ignore */ }
+  }
 
   useEffect(() => {
     if (groupCallStatus !== "connected" || !sessionUserId) return undefined;
@@ -693,6 +731,7 @@ export function useCalls({
     currentOutgoingTrackRef.current = null;
     const nodeRef = callNodeRef.current;
     callNodeRef.current = null;
+    forgetPrivateCallRecovery();
     if (nodeRef) {
       console.log("[CALL-CLEANUP] cancelling onDisconnect + writing ended + removing node");
       onDisconnect(nodeRef).cancel();
@@ -806,6 +845,89 @@ export function useCalls({
     return pc;
   }
 
+  async function recoverPrivateCall(recovery) {
+    const callSnap = await rtdbGet(rtdbRef(rtdb, `calls/${recovery.callKey}`));
+    const call = callSnap.val();
+    if (
+      !call ||
+      (call.callerId !== sessionUserId && call.calleeId !== sessionUserId) ||
+      !["connected", "reconnecting"].includes(call.status)
+    ) {
+      throw new Error("The private call is no longer available.");
+    }
+
+    const stream = await acquireMicStream();
+    localStreamRef.current = stream;
+    const callRef = rtdbRef(rtdb, `calls/${recovery.callKey}`);
+    callNodeRef.current = callRef;
+    isCallerRef.current = recovery.isCaller === true;
+    onDisconnect(callRef).update({
+      status: "reconnecting",
+      reconnectingUid: sessionUserId,
+      reconnectingAt: Date.now()
+    });
+
+    const pc = await createPeerConnection(callRef, recovery.isCaller === true);
+    const offer = applyOpusBitrate(await pc.createOffer(), OPUS_BITRATE);
+    await pc.setLocalDescription(offer);
+    pc.__initialDescriptionSet?.();
+    await update(callRef, {
+      status: "connected",
+      reconnectingUid: null,
+      reconnectingAt: null
+    });
+    await set(rtdbRef(rtdb, `calls/${recovery.callKey}/renego/offer_${sessionUserId}`), {
+      type: offer.type,
+      sdp: offer.sdp
+    });
+
+    const answerRef = rtdbRef(rtdb, `calls/${recovery.callKey}/renego/answer_${sessionUserId}`);
+    const unsubAnswer = onValue(answerRef, async (snap) => {
+      const answer = snap.val();
+      if (!answer?.type || pc.signalingState === "closed") return;
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(answer));
+        unsubAnswer();
+      } catch (error) {
+        console.warn("[CALL-RECOVERY] Could not apply recovery answer:", error);
+      }
+    });
+    callCleanupsRef.current.push(unsubAnswer);
+
+    const remoteCandidateRole = recovery.isCaller ? "callee" : "caller";
+    const unsubCandidates = onChildAdded(
+      rtdbRef(rtdb, `calls/${recovery.callKey}/candidates/${remoteCandidateRole}`),
+      (snap) => {
+        if (pc.signalingState === "closed") return;
+        pc.addIceCandidate(new RTCIceCandidate(snap.val())).catch(() => {});
+      }
+    );
+    callCleanupsRef.current.push(unsubCandidates);
+
+    const unsubStatus = onValue(rtdbRef(rtdb, `calls/${recovery.callKey}/status`), (snap) => {
+      const status = snap.val();
+      if (!snap.exists() || status === "ended" || status === "declined") cleanupCall();
+    });
+    callCleanupsRef.current.push(unsubStatus);
+
+    let disconnectTimeout;
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === "disconnected") {
+        disconnectTimeout = setTimeout(() => {
+          if (pc.iceConnectionState === "disconnected") cleanupCall();
+        }, 10_000);
+      } else if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+        clearTimeout(disconnectTimeout);
+      } else if (pc.iceConnectionState === "failed") {
+        cleanupCall();
+      }
+    };
+
+    setCallStatus("connected");
+    setCallPartnerId(recovery.partnerId);
+    setCallPartnerName(recovery.partnerName);
+  }
+
   async function startCall(calleeId, calleeName) {
     console.log(`[CALL-START] starting call to ${calleeId} (${calleeName})`);
     if (callStatus !== "idle" || startCallLockRef.current) {
@@ -834,7 +956,7 @@ export function useCalls({
       const callRef = push(rtdbRef(rtdb, "calls"));
       callNodeRef.current = callRef;
       isCallerRef.current = true;
-      onDisconnect(callRef).update({ status: "ended" });
+       onDisconnect(callRef).update({ status: "reconnecting", reconnectingUid: sessionUserId, reconnectingAt: Date.now() });
       console.log(`[CALL-START] callRef key=${callRef.key}`);
 
       const pc = await createPeerConnection(callRef, true);
@@ -866,9 +988,10 @@ export function useCalls({
       console.log("[CALL-START] ring written for callee");
       notifyPairedCallDevice(user, callRef.key, calleeId);
 
-      setCallStatus("calling");
-      setCallPartnerId(calleeId);
-      setCallPartnerName(calleeName);
+       setCallStatus("calling");
+       setCallPartnerId(calleeId);
+       setCallPartnerName(calleeName);
+       rememberPrivateCall(callRef.key, calleeId, calleeName, true);
 
       const answerRef = rtdbRef(rtdb, `calls/${callRef.key}/answer`);
       const unsubAnswer = onValue(answerRef, async (snap) => {
@@ -1043,7 +1166,7 @@ export function useCalls({
       const callRef = rtdbRef(rtdb, `calls/${incomingCall.key}`);
       callNodeRef.current = callRef;
       isCallerRef.current = false;
-      onDisconnect(callRef).update({ status: "ended" });
+       onDisconnect(callRef).update({ status: "reconnecting", reconnectingUid: sessionUserId, reconnectingAt: Date.now() });
       console.log(`[CALL-ANSWER] callRef key=${incomingCall.key}`);
 
       const offer = incomingCall.offer;
@@ -1071,9 +1194,10 @@ export function useCalls({
       console.log("[CALL-ANSWER] answer written to RTDB, status → connected");
 
       setCallStatus("connected");
-      setCallPartnerId(incomingCall.callerId);
-      setCallPartnerName(incomingCall.callerName);
-      setIncomingCall(null);
+       setCallPartnerId(incomingCall.callerId);
+       setCallPartnerName(incomingCall.callerName);
+       setIncomingCall(null);
+       rememberPrivateCall(callRef.key, incomingCall.callerId, incomingCall.callerName, false);
 
       const candidatesRef = rtdbRef(rtdb, `calls/${callRef.key}/candidates/caller`);
       const unsubCandidates = onChildAdded(candidatesRef, (snap) => {
@@ -1412,6 +1536,7 @@ export function useCalls({
 
   async function deleteGroupCall(callKey) {
     if (groupCallStatus === "connected" && activeGroupCallKey === callKey) {
+      forgetGroupCallRecovery();
       cleanupGroupCall();
     }
     await callApi(user, "delete-call", { callKey });
@@ -1731,6 +1856,7 @@ export function useCalls({
       setGroupCallParticipants(participants);
 
       setGroupCallStatus("connected");
+      rememberGroupCall(callKey);
       if (room.remoteParticipants.size === 0) {
         scheduleSoloGroupCallTimeout();
       }
@@ -1742,6 +1868,7 @@ export function useCalls({
   }
 
   function leaveGroupCall() {
+    forgetGroupCallRecovery();
     cleanupGroupCall();
   }
 
@@ -1773,6 +1900,59 @@ export function useCalls({
   useEffect(() => {
     return () => { cleanupGroupCall(); };
   }, []);
+
+  useEffect(() => {
+    if (!user || !sessionUserId || groupCallRecoveryAttemptedRef.current) return;
+    let recovery;
+    try {
+      recovery = JSON.parse(sessionStorage.getItem(GROUP_CALL_RECOVERY_KEY) || "null");
+    } catch (_) {
+      return;
+    }
+    if (
+      !recovery?.callKey ||
+      recovery.userId !== sessionUserId ||
+      !Number.isFinite(recovery.savedAt) ||
+      Date.now() - recovery.savedAt > GROUP_CALL_RECOVERY_MAX_AGE_MS
+    ) {
+      forgetGroupCallRecovery();
+      return;
+    }
+    groupCallRecoveryAttemptedRef.current = true;
+    joinGroupCall(recovery.callKey).catch((error) => {
+      console.warn("[GROUP-CALL] automatic refresh recovery failed:", error);
+      forgetGroupCallRecovery();
+    });
+  }, [user, sessionUserId]);
+
+  useEffect(() => {
+    if (!user || !sessionUserId || callStatus !== "idle" || privateCallRecoveryAttemptedRef.current) return;
+    try {
+      if (sessionStorage.getItem(GROUP_CALL_RECOVERY_KEY)) return;
+    } catch (_) { /* storage can be unavailable in private browsing */ }
+    let recovery;
+    try {
+      recovery = JSON.parse(sessionStorage.getItem(PRIVATE_CALL_RECOVERY_KEY) || "null");
+    } catch (_) {
+      return;
+    }
+    if (
+      !recovery?.callKey ||
+      recovery.userId !== sessionUserId ||
+      !recovery.partnerId ||
+      !Number.isFinite(recovery.savedAt) ||
+      Date.now() - recovery.savedAt > PRIVATE_CALL_RECOVERY_MAX_AGE_MS
+    ) {
+      forgetPrivateCallRecovery();
+      return;
+    }
+    privateCallRecoveryAttemptedRef.current = true;
+    recoverPrivateCall(recovery).catch((error) => {
+      console.warn("[CALL-RECOVERY] Automatic private-call recovery failed:", error);
+      forgetPrivateCallRecovery();
+      cleanupCall();
+    });
+  }, [user, sessionUserId, callStatus]);
 
   return {
     callStatus,
