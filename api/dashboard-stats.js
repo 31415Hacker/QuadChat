@@ -8,8 +8,8 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 const PROJECT_ID = "quadchat-cf697";
 const CONNECTION_COLLECTION = "dashboard-provider-connections";
 const METRICS_DOCUMENT = "dashboard-metrics/overview";
-const STATS_CACHE_MS = 30 * 1000;
-const METRICS_SAMPLE_MS = 5 * 60 * 1000;
+const STATS_CACHE_MS = 60 * 1000;
+const METRICS_SAMPLE_MS = 60 * 1000;
 let statsCache = null;
 let metricsHistoryCache = [];
 let nextMetricsSampleAt = 0;

@@ -126,7 +126,7 @@ function ProviderMetricsChart({ history = [], series }) {
           ? `${hoveredPoint.label}: ${hoveredPoint.value.toLocaleString()} · ${new Date(hoveredPoint.at).toLocaleString()}`
           : "Hover a chart point to inspect its exact value."}
       </p>
-      <p className="developer-dashboard-note">Cloud history samples every five minutes. Hover a point for its exact value and timestamp.</p>
+      <p className="developer-dashboard-note">Cloud history samples every minute. Hover a point for its exact value and timestamp.</p>
     </div>
   );
 }
@@ -326,7 +326,7 @@ export default function DeveloperDashboard() {
     const refreshInterval = window.setInterval(() => {
       const recentlyActive = Date.now() - lastActivityRef.current < 60_000;
       if (!document.hidden && recentlyActive) loadStats();
-    }, 30_000);
+    }, 60_000);
     return () => {
       window.clearInterval(refreshInterval);
       events.forEach((event) => window.removeEventListener(event, markActive));
@@ -339,7 +339,7 @@ export default function DeveloperDashboard() {
         <div>
           <p className="developer-dashboard-eyebrow">Developer dashboard</p>
           <h1>QuadChat service overview</h1>
-          <p>Live application and provider data, refreshed every 30 seconds while you are active. Provider credentials stay server-side and are never returned to the browser.</p>
+          <p>Live application and provider data, refreshed every minute while you are active. Provider credentials stay server-side and are never returned to the browser.</p>
         </div>
         <div>
           <button className="ghost-button" disabled={isLoadingStats} onClick={loadStats} type="button">{isLoadingStats ? "Refreshing…" : "Refresh"}</button>
@@ -360,7 +360,7 @@ export default function DeveloperDashboard() {
         {!liveStats && !liveStatsError ? <p className="developer-dashboard-note">Loading live statistics…</p> : null}
         {liveStats ? <>
           <p className="developer-dashboard-note">Updated {new Date(liveStats.asOf).toLocaleString()}.</p>
-          <p className="developer-dashboard-note">Provider graphs are stored as cloud samples every five minutes. Account totals remain in their relevant provider details.</p>
+          <p className="developer-dashboard-note">Provider graphs are stored as cloud samples every minute. Account totals remain in their relevant provider details.</p>
         </> : null}
       </section>
 
