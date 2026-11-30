@@ -49,6 +49,84 @@ function formatAdminDate(value) {
   }).format(date);
 }
 
+function detectCompanionPlatform() {
+  const userAgent = navigator.userAgent;
+  if (userAgent.includes("CrOS")) return "chromeos";
+  if (userAgent.includes("Win")) return "windows";
+  if (userAgent.includes("Mac")) return "macos";
+  return "linux";
+}
+
+const COMPANION_TUTORIALS = {
+  windows: {
+    name: "Windows",
+    steps: [
+      { title: "Open the installer", text: "Open the downloaded QuadChat Background Service setup file from your browser downloads." },
+      { title: "Install and launch", text: "Follow the installer. It starts the companion automatically when installation finishes." },
+      { title: "Authorize this device", text: "The companion opens a browser page. Sign in to QuadChat if needed, then approve the pairing request." }
+    ]
+  },
+  macos: {
+    name: "macOS",
+    steps: [
+      { title: "Open the package", text: "Open the downloaded QuadChat Background Service package to start the macOS installer.", command: "open ~/Downloads/quadchat-background-service-macos-arm64.pkg" },
+      { title: "Complete installation", text: "Continue through the installer. If macOS blocks it, open System Settings → Privacy & Security and choose Open Anyway." },
+      { title: "Launch and authorize", text: "Open QuadChat Background Service from Applications, then approve the pairing page it opens in your browser." }
+    ]
+  },
+  linux: {
+    name: "Linux",
+    steps: [
+      { title: "Install the downloaded package", text: "Open a terminal and run this command from your Downloads folder.", command: "cd ~/Downloads\nsudo apt install ./quadchat-background-service-linux-x64.deb" },
+      { title: "Start the companion", text: "Open QuadChat Background Service from your app launcher after installation." },
+      { title: "Authorize this device", text: "Approve the pairing page the companion opens in your browser." }
+    ]
+  },
+  chromeos: {
+    name: "ChromeOS",
+    steps: [
+      { title: "Enable Linux development", text: "In ChromeOS Settings, open Developers and turn on Linux development environment if it is not already enabled." },
+      { title: "Install the package", text: "Move the download into Linux files, then run this command in the Linux terminal.", command: "cd ~/Downloads\nsudo apt install ./quadchat-background-service-linux-x64.deb" },
+      { title: "Launch and authorize", text: "Open QuadChat Background Service from the Linux apps folder, then approve its browser pairing request." }
+    ]
+  }
+};
+
+function CompanionInstallTutorial({ platform, onClose }) {
+  const [step, setStep] = useState(0);
+  const [copied, setCopied] = useState(false);
+  const tutorial = COMPANION_TUTORIALS[platform];
+  const current = tutorial.steps[step];
+  const copyCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(current.command);
+      setCopied(true);
+    } catch (_) { /* The visible command can still be selected and copied. */ }
+  };
+
+  return (
+    <Dialog ariaLabel={`${tutorial.name} companion installation tutorial`} className="companion-tutorial" onClose={onClose}>
+      <div className="companion-tutorial-header">
+        <div><p className="developer-dashboard-eyebrow">QuadChat companion</p><h2>{tutorial.name} setup</h2></div>
+        <button aria-label="Close tutorial" className="modal-close" onClick={onClose} type="button"><X size={18} /></button>
+      </div>
+      <p className="companion-tutorial-progress">Step {step + 1} of {tutorial.steps.length}</p>
+      <h3>{current.title}</h3>
+      <p>{current.text}</p>
+      {current.command ? <div className="companion-command">
+        <code>{current.command}</code>
+        <button onClick={copyCommand} type="button">{copied ? <><Check size={15} /> Copied</> : <><Copy size={15} /> Copy</>}</button>
+      </div> : null}
+      <div className="companion-tutorial-actions">
+        <button disabled={step === 0} onClick={() => { setStep((value) => value - 1); setCopied(false); }} type="button">Back</button>
+        {step < tutorial.steps.length - 1
+          ? <button className="primary-button" onClick={() => { setStep((value) => value + 1); setCopied(false); }} type="button">Next</button>
+          : <button className="primary-button" onClick={onClose} type="button">Done</button>}
+      </div>
+    </Dialog>
+  );
+}
+
 export default function SettingsPage({
   onClose,
   settingsTab,
@@ -163,6 +241,7 @@ export default function SettingsPage({
   const [companionDevices, setCompanionDevices] = useState([]);
   const [companionDeviceError, setCompanionDeviceError] = useState("");
   const [browserExtensionCode, setBrowserExtensionCode] = useState("");
+  const [companionTutorialPlatform, setCompanionTutorialPlatform] = useState("");
 
   const companionWorkerUrl = (import.meta.env.VITE_PRESENCE_WORKER_URL || "")
     .replace(/^wss:/, "https:")
@@ -942,9 +1021,10 @@ export default function SettingsPage({
                 <section className="settings-section-box">
                   <div><h3>QuadChat Background Service</h3><p>Downloads the companion for your device. You must unzip and run it yourself; it cannot start automatically from your browser.</p></div>
                   <a className="background-service-download" href={(() => {
-                    const file = navigator.userAgent.includes("CrOS") ? "quadchat-background-service-linux-x64.deb" : navigator.userAgent.includes("Win") ? "quadchat-background-service-windows-x64-setup.exe" : navigator.userAgent.includes("Mac") ? "quadchat-background-service-macos-arm64.pkg" : "quadchat-background-service-linux-x64.deb";
+                    const platform = detectCompanionPlatform();
+                    const file = platform === "windows" ? "quadchat-background-service-windows-x64-setup.exe" : platform === "macos" ? "quadchat-background-service-macos-arm64.pkg" : "quadchat-background-service-linux-x64.deb";
                     return `https://github.com/31415Hacker/QuadChat/releases/download/background-service-latest/${file}`;
-                  })()}>Install QuadChat Service</a>
+                  })()} onClick={() => setCompanionTutorialPlatform(detectCompanionPlatform())}>Install QuadChat Service</a>
                 </section>
                 <section className="settings-section-box">
                   <div><h3>Browser game activity <span className="tag tag-safe">Optional</span></h3><p>Link the separate Chrome extension to share Blooket, Bloxd.io, CrazyGames, or HotGames activity. It only checks your active tab on those sites. Download and unzip it, then use Chrome’s Extensions page → Developer mode → Load unpacked.</p></div>
@@ -960,6 +1040,7 @@ export default function SettingsPage({
                 </section>
               </>
             ) : null}
+            {companionTutorialPlatform ? <CompanionInstallTutorial onClose={() => setCompanionTutorialPlatform("")} platform={companionTutorialPlatform} /> : null}
 
             {settingsTab === "admin" && isCurrentUserAdmin ? (
               <>

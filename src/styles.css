@@ -626,6 +626,72 @@ button:disabled {
   z-index: 200;
 }
 
+.companion-tutorial {
+  background: var(--bg-surface);
+  border-radius: 12px;
+  box-shadow: 0 26px 80px var(--shadow-modal);
+  max-width: 520px;
+  padding: 24px;
+  width: min(100%, 520px);
+}
+
+.companion-tutorial-header,
+.companion-tutorial-actions,
+.companion-command {
+  align-items: center;
+  display: flex;
+  gap: 12px;
+}
+
+.companion-tutorial-header {
+  justify-content: space-between;
+}
+
+.companion-tutorial-header h2,
+.companion-tutorial h3 {
+  margin: 0;
+}
+
+.companion-tutorial > p {
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.companion-tutorial-progress {
+  color: var(--text-tertiary) !important;
+  font-size: 0.8rem;
+  font-weight: 700;
+  margin: 22px 0 8px;
+}
+
+.companion-command {
+  background: var(--bg-hover);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  justify-content: space-between;
+  margin-top: 18px;
+  padding: 10px;
+}
+
+.companion-command code {
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.companion-command button {
+  align-items: center;
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 5px;
+}
+
+.companion-tutorial-actions {
+  justify-content: flex-end;
+  margin-top: 24px;
+}
+
 .confirm-dialog {
   background: var(--bg-surface);
   border-radius: 8px;
