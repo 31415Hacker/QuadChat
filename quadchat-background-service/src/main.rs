@@ -6,6 +6,7 @@ use std::io::Cursor;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -28,6 +29,7 @@ const CODE_TTL: Duration = Duration::from_secs(60);
 const TOKEN_TTL: Duration = Duration::from_secs(600);
 const AUTH_EMULATOR_PORT: u16 = 19099;
 const AUTH_EMULATOR_API_KEY: &str = "emulator-api-key";
+static RICH_PRESENCE_REPORTER_STARTED: AtomicBool = AtomicBool::new(false);
 const DEFAULT_WORKER_URL: &str = "https://quadchat-worker.ariqipraditya.workers.dev";
 const DEFAULT_AUTHORIZE_URL: &str = "https://quad-chat.com/companion-authorize.html";
 const KEYRING_SERVICE: &str = "QuadChat Local OAuth Test";
@@ -816,6 +818,9 @@ fn report_rich_presence(credential: &credentials::DeviceCredential, game: Option
 }
 
 fn start_rich_presence_reporter(credential: credentials::DeviceCredential) {
+    if RICH_PRESENCE_REPORTER_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
     thread::spawn(move || {
         let mut system = System::new_all();
         let mut was_shared = false;
@@ -979,8 +984,37 @@ fn persistent_enabled() -> bool { std::env::var("HOME").ok().is_some_and(|home| 
 
 #[cfg(target_os = "windows")]
 fn install_persistent_relay(executable: &str) -> Result<(), String> {
-    let status = Command::new("schtasks").args(["/Create", "/TN", "QuadChat Background Service", "/SC", "ONLOGON", "/TR", &format!("\"{executable}\" --relay-companion"), "/F"]).status().map_err(|error| error.to_string())?;
-    if status.success() { Ok(()) } else { Err("schtasks could not enable QuadChat Background Service".to_owned()) }
+    if !std::path::Path::new(executable).is_file() {
+        return Err(format!("Companion executable was not found at {executable}"));
+    }
+    let task_name = "QuadChat Background Service";
+    let command = format!("\"{}\" --relay-companion", executable.replace('"', ""));
+    let create = Command::new("schtasks.exe")
+        .args(["/Create", "/TN", task_name, "/SC", "ONLOGON", "/TR", &command, "/F"])
+        .output()
+        .map_err(|error| format!("Could not start Windows Task Scheduler: {error}"))?;
+    if !create.status.success() {
+        let detail = String::from_utf8_lossy(&create.stderr).trim().to_owned();
+        return Err(if detail.is_empty() {
+            "Windows Task Scheduler could not register QuadChat Background Service".to_owned()
+        } else {
+            format!("Windows Task Scheduler could not register the service: {detail}")
+        });
+    }
+    let start = Command::new("schtasks.exe")
+        .args(["/Run", "/TN", task_name])
+        .output()
+        .map_err(|error| format!("Could not start the scheduled companion service: {error}"))?;
+    if start.status.success() {
+        Ok(())
+    } else {
+        let detail = String::from_utf8_lossy(&start.stderr).trim().to_owned();
+        Err(if detail.is_empty() {
+            "Windows registered the service but could not start it".to_owned()
+        } else {
+            format!("Windows registered the service but could not start it: {detail}")
+        })
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1126,7 +1160,12 @@ fn install_from_gui() -> Result<(), String> {
 
 fn toggle_rich_presence_from_gui() -> Result<(), String> {
     let enabled = credentials::rich_presence_enabled()?;
-    credentials::set_rich_presence_enabled(!enabled)
+    credentials::set_rich_presence_enabled(!enabled)?;
+    if !enabled {
+        let credential = credentials::load()?.ok_or_else(|| "Pair this companion first.".to_owned())?;
+        start_rich_presence_reporter(credential);
+    }
+    Ok(())
 }
 
 impl eframe::App for CompanionGui {
