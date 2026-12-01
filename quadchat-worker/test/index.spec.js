@@ -11,6 +11,7 @@ import worker, {
 	buildSpamIncidentWrite,
 	findStandaloneProfanity,
 	getSpamMuteEscalation,
+	normalizeSpacedProfanityCandidates,
 	sha256Hex,
 } from "../src";
 
@@ -61,6 +62,20 @@ describe("Swear filter standalone detection", () => {
 
 	it("returns empty when nothing was censored", () => {
 		expect(findStandaloneProfanity("hello world", "hello world")).toEqual([]);
+	});
+
+	it("normalizes deliberately spaced words before provider matching", () => {
+		expect(normalizeSpacedProfanityCandidates("s h i t")).toBe("shit");
+		expect(normalizeSpacedProfanityCandidates("sh it")).toBe("shit");
+		expect(normalizeSpacedProfanityCandidates("W O R D")).toBe("WORD");
+		expect(findStandaloneProfanity(normalizeSpacedProfanityCandidates("s h i t"), "****")).toEqual(["shit"]);
+	});
+
+	it("does not merge normal words or embedded text", () => {
+		expect(normalizeSpacedProfanityCandidates("this is class time")).toBe("this is class time");
+		expect(normalizeSpacedProfanityCandidates("a normal sentence")).toBe("a normal sentence");
+		expect(normalizeSpacedProfanityCandidates("fhrsogrsgosdj(shit)reijgwsldkmg"))
+			.toBe("fhrsogrsgosdj(shit)reijgwsldkmg");
 	});
 });
 

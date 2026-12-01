@@ -86,15 +86,27 @@ export function findStandaloneProfanity(originalText, censoredText) {
   return caught;
 }
 
+// PurgoMalum treats whitespace-separated characters as separate clean tokens.
+// Join only deliberate short-fragment runs before checking: this catches
+// "s h i t" and "sh it" without changing a normal sentence or allowing an
+// embedded substring such as "class".
+export function normalizeSpacedProfanityCandidates(text) {
+  return text.replace(
+    /(?<![A-Za-z0-9])(?:[A-Za-z0-9]{1,2}[^\S\r\n]+){1,}[A-Za-z0-9]{1,2}(?![A-Za-z0-9])/g,
+    (value) => value.replace(/\s+/g, "")
+  );
+}
+
 async function checkProfanity(text) {
   try {
-    const params = new URLSearchParams({ text, fill_char: PROFANITY_FILL });
+    const normalizedText = normalizeSpacedProfanityCandidates(text);
+    const params = new URLSearchParams({ text: normalizedText, fill_char: PROFANITY_FILL });
     const response = await fetch(`${PROFANITY_API}?${params.toString()}`);
     if (!response.ok) return null;
     const data = await response.json();
     const censored = typeof data?.result === "string" ? data.result : null;
     if (censored === null) return null;
-    return findStandaloneProfanity(text, censored);
+    return findStandaloneProfanity(normalizedText, censored);
   } catch (err) {
     console.error("[PROFANITY] moderation API unreachable, failing open:", err?.message || err);
     return null;
