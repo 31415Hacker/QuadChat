@@ -811,7 +811,7 @@ export function useCalls({
     };
 
     pc.onnegotiationneeded = async () => {
-      if (renegotiating) return;
+      if (initialDescriptionPending || renegotiating) return;
       renegotiating = true;
       try {
         const offer = await pc.createOffer();
@@ -856,6 +856,7 @@ export function useCalls({
       throw new Error("The private call is no longer available.");
     }
 
+    const recoveryStartedAt = Date.now();
     const stream = await acquireMicStream();
     localStreamRef.current = stream;
     const callRef = rtdbRef(rtdb, `calls/${recovery.callKey}`);
@@ -876,12 +877,17 @@ export function useCalls({
       reconnectingUid: null,
       reconnectingAt: null
     });
+    // The last renegotiation answer and ICE candidates belong to the
+    // pre-refresh PeerConnection. A Firebase onValue/onChildAdded listener
+    // replays existing data, so applying either to this new connection races
+    // (or replaces) the recovery answer/candidates.
+    const answerRef = rtdbRef(rtdb, `calls/${recovery.callKey}/renego/answer_${sessionUserId}`);
+    await remove(answerRef);
     await set(rtdbRef(rtdb, `calls/${recovery.callKey}/renego/offer_${sessionUserId}`), {
       type: offer.type,
       sdp: offer.sdp
     });
 
-    const answerRef = rtdbRef(rtdb, `calls/${recovery.callKey}/renego/answer_${sessionUserId}`);
     const unsubAnswer = onValue(answerRef, async (snap) => {
       const answer = snap.val();
       if (!answer?.type || pc.signalingState === "closed") return;
@@ -899,6 +905,7 @@ export function useCalls({
       rtdbRef(rtdb, `calls/${recovery.callKey}/candidates/${remoteCandidateRole}`),
       (snap) => {
         if (pc.signalingState === "closed") return;
+        if (Number(snap.key) < recoveryStartedAt) return;
         pc.addIceCandidate(new RTCIceCandidate(snap.val())).catch(() => {});
       }
     );
