@@ -12,6 +12,9 @@ const JWKS_URL =
 
 const PROFANITY_API = "https://www.purgomalum.com/service/json";
 const PROFANITY_FILL = "*";
+// Explicit terms chosen by the QuadChat administrator. These are evaluated
+// after spaced-fragment normalization, so "F u" cannot evade the "fu" rule.
+const ADMIN_BLOCKED_TERMS = new Set(["fu"]);
 const AUTO_MUTE_DURATION_MS = 24 * 60 * 60 * 1000;
 const AUTO_MUTE_BY = "__auto-mod__";
 const COMPANION_GROUP_CHANNELS = new Set(["group", "updates", "suggestions"]);
@@ -97,6 +100,15 @@ export function normalizeSpacedProfanityCandidates(text) {
   );
 }
 
+export function findAdminBlockedTerms(text) {
+  return [...new Set(
+    text
+      .split(/\s+/)
+      .map((chunk) => chunk.replace(/[^a-zA-Z0-9]/g, "").toLowerCase())
+      .filter((word) => ADMIN_BLOCKED_TERMS.has(word))
+  )];
+}
+
 async function checkProfanity(text) {
   try {
     const normalizedText = normalizeSpacedProfanityCandidates(text);
@@ -106,7 +118,10 @@ async function checkProfanity(text) {
     const data = await response.json();
     const censored = typeof data?.result === "string" ? data.result : null;
     if (censored === null) return null;
-    return findStandaloneProfanity(normalizedText, censored);
+    return [...new Set([
+      ...findStandaloneProfanity(normalizedText, censored),
+      ...findAdminBlockedTerms(normalizedText)
+    ])];
   } catch (err) {
     console.error("[PROFANITY] moderation API unreachable, failing open:", err?.message || err);
     return null;

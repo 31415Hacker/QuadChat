@@ -10,6 +10,7 @@ import worker, {
 	buildBadMessageWrite,
 	buildSpamIncidentWrite,
 	findStandaloneProfanity,
+	findAdminBlockedTerms,
 	getSpamMuteEscalation,
 	normalizeSpacedProfanityCandidates,
 	sha256Hex,
@@ -76,6 +77,12 @@ describe("Swear filter standalone detection", () => {
 		expect(normalizeSpacedProfanityCandidates("a normal sentence")).toBe("a normal sentence");
 		expect(normalizeSpacedProfanityCandidates("fhrsogrsgosdj(shit)reijgwsldkmg"))
 			.toBe("fhrsogrsgosdj(shit)reijgwsldkmg");
+	});
+
+	it("blocks the admin-selected fu term after spaced-word normalization", () => {
+		expect(findAdminBlockedTerms(normalizeSpacedProfanityCandidates("F u"))).toEqual(["fu"]);
+		expect(findAdminBlockedTerms("fu!")).toEqual(["fu"]);
+		expect(findAdminBlockedTerms("fun")).toEqual([]);
 	});
 });
 
