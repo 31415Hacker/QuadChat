@@ -21,6 +21,7 @@ import { getInitials, getProfileName } from "../utils/names.js";
 import { formatDuration } from "../utils/format.js";
 import { MAX_MESSAGE_CHARS } from "../constants.js";
 import Dialog from "./Dialog.jsx";
+import { GiphyFetch } from "@giphy/js-fetch-api";
 
 const EmojiPicker = lazy(() => import("./EmojiPicker.jsx"));
 
@@ -120,9 +121,13 @@ export default function Composer({
     event.preventDefault();
     const key = import.meta.env.VITE_GIPHY_API_KEY;
     if (!key || !gifQuery.trim()) return;
-    const response = await fetch(`https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(key)}&q=${encodeURIComponent(gifQuery.trim())}&limit=18&rating=pg-13`);
-    const payload = await response.json();
-    setGifResults((payload.data || []).map((gif) => ({ id: gif.id, name: gif.title || "GIF", url: gif.images?.original?.url, preview: gif.images?.fixed_width_small?.url })).filter((gif) => gif.url));
+    const { data } = await new GiphyFetch(key).search(gifQuery.trim(), { limit: 18, rating: "pg-13" });
+    setGifResults(data.map((gif) => ({
+      id: gif.id,
+      name: gif.title || "GIF",
+      url: gif.images?.original?.url,
+      preview: gif.images?.fixed_width_small?.url
+    })).filter((gif) => gif.url));
   }
 
   function refreshMention() {
