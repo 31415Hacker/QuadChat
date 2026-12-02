@@ -342,6 +342,17 @@ export default function Composer({
                     <Image size={20} />
                     <span>Photos &amp; Videos</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      fileInputRef.current.accept = "image/gif,.gif";
+                      fileInputRef.current.click();
+                      setShowAttachMenu(false);
+                    }}
+                  >
+                    <Film size={20} />
+                    <span>GIF</span>
+                  </button>
                   <button type="button" onClick={() => { setShowAttachMenu(false); onPollPost(); }}>
                     <BarChart3 size={20} /><span>Poll</span>
                   </button>
