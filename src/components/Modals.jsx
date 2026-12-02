@@ -11,8 +11,7 @@ export function StatusModal({
   setStatusModalOpen,
   editStatus,
   setEditStatus,
-  scheduledBusy,
-  setScheduledBusy,
+  onOpenCalendar,
   saveStatus
 }) {
   if (!statusModalOpen) return null;
@@ -54,71 +53,7 @@ export function StatusModal({
           maxLength={80}
         />
 
-        <details className="status-schedule-details">
-          <summary>Schedule busy time</summary>
-          <div className="status-schedule-form">
-            <label>
-              From
-              <input
-                type="datetime-local"
-                value={editStatus.scheduleStart || ""}
-                onChange={(e) => setEditStatus((s) => ({ ...s, scheduleStart: e.target.value }))}
-              />
-            </label>
-            <label>
-              To
-              <input
-                type="datetime-local"
-                value={editStatus.scheduleEnd || ""}
-                onChange={(e) => setEditStatus((s) => ({ ...s, scheduleEnd: e.target.value }))}
-              />
-            </label>
-            <button
-              type="button"
-              className="add-schedule-btn"
-              disabled={!editStatus.scheduleStart || !editStatus.scheduleEnd}
-              onClick={() => {
-                if (!editStatus.scheduleStart || !editStatus.scheduleEnd) return;
-                const start = new Date(editStatus.scheduleStart);
-                const end = new Date(editStatus.scheduleEnd);
-                if (end <= start) return;
-                setScheduledBusy((prev) => {
-                  const all = [...prev, { start, end }].sort((a, b) => a.start - b.start);
-                  const merged = [all[0]];
-                  for (let i = 1; i < all.length; i++) {
-                    const last = merged[merged.length - 1];
-                    const cur = all[i];
-                    if (cur.start <= last.end) {
-                      if (cur.end > last.end) last.end = cur.end;
-                    } else {
-                      merged.push(cur);
-                    }
-                  }
-                  return merged;
-                });
-                setEditStatus((s) => ({ ...s, scheduleStart: "", scheduleEnd: "" }));
-              }}
-            >
-              Add
-            </button>
-          </div>
-          {scheduledBusy.length > 0 ? (
-            <div className="scheduled-list">
-              {scheduledBusy.map((s, i) => (
-                <div key={i} className="scheduled-item">
-                  <span>
-                    {s.start.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
-                    {" — "}
-                    {s.end.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
-                  </span>
-                  <button type="button" className="remove-schedule-btn" onClick={() => setScheduledBusy((prev) => prev.filter((_, j) => j !== i))}>
-                    <X size={14} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </details>
+        <button className="ghost-button status-calendar-button" onClick={onOpenCalendar} type="button">Manage calendar</button>
 
         <div className="status-modal-actions">
           <button
@@ -129,6 +64,53 @@ export function StatusModal({
             Save
           </button>
         </div>
+    </Dialog>
+  );
+}
+
+export function StatusCalendarModal({ isOpen, onClose, items, setItems, onSave }) {
+  const [draft, setDraft] = useState({ title: "", start: "", end: "", mode: "busy", customText: "" });
+  if (!isOpen) return null;
+  const addItem = () => {
+    const start = new Date(draft.start);
+    const end = new Date(draft.end);
+    if (!draft.title.trim() || Number.isNaN(start.getTime()) || end <= start) return;
+    setItems((current) => [...current, {
+      id: crypto.randomUUID(),
+      title: draft.title.trim(),
+      start,
+      end,
+      mode: draft.mode,
+      customText: draft.mode === "custom-busy" ? draft.customText.trim() : ""
+    }].sort((a, b) => a.start - b.start));
+    setDraft({ title: "", start: "", end: "", mode: "busy", customText: "" });
+  };
+  return (
+    <Dialog onClose={onClose} ariaLabel="Status calendar" className="status-modal">
+      <div className="status-modal-header">
+        <Clock size={18} /><span>Status calendar</span>
+        <button className="modal-close" type="button" onClick={onClose}><X size={18} /></button>
+      </div>
+      <p className="developer-dashboard-note">Calendar items automatically set your status during their scheduled time.</p>
+      <div className="status-schedule-form">
+        <label>Title<input type="text" maxLength={80} placeholder="Calendar item" value={draft.title} onChange={(event) => setDraft((value) => ({ ...value, title: event.target.value }))} /></label>
+        <label>From<input type="datetime-local" value={draft.start} onChange={(event) => setDraft((value) => ({ ...value, start: event.target.value }))} /></label>
+        <label>To<input type="datetime-local" value={draft.end} onChange={(event) => setDraft((value) => ({ ...value, end: event.target.value }))} /></label>
+        <label>Status
+          <select value={draft.mode} onChange={(event) => setDraft((value) => ({ ...value, mode: event.target.value }))}>
+            <option value="busy">Busy</option><option value="away">Away</option><option value="active">Active</option><option value="custom-busy">Custom busy</option>
+          </select>
+        </label>
+        {draft.mode === "custom-busy" ? <label>Custom busy text<input type="text" maxLength={80} value={draft.customText} onChange={(event) => setDraft((value) => ({ ...value, customText: event.target.value }))} /></label> : null}
+        <button type="button" className="add-schedule-btn" disabled={!draft.title.trim() || !draft.start || !draft.end} onClick={addItem}>Add item</button>
+      </div>
+      {items.length ? <div className="scheduled-list">
+        {items.map((item) => <div key={item.id} className="scheduled-item">
+          <span><strong>{item.title}</strong> · {item.start.toLocaleString()} — {item.end.toLocaleString()} · {item.mode === "custom-busy" ? "Custom busy" : getStatusLabel(item.mode)}</span>
+          <button type="button" className="remove-schedule-btn" onClick={() => setItems((current) => current.filter(({ id }) => id !== item.id))}><X size={14} /></button>
+        </div>)}
+      </div> : null}
+      <div className="status-modal-actions"><button type="button" className="save-status-btn" onClick={onSave}>Save calendar</button></div>
     </Dialog>
   );
 }

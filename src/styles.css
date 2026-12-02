@@ -4428,6 +4428,18 @@ button.user-avatar--clickable:focus-visible {
   flex: 1;
 }
 
+.status-schedule-form select {
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  flex: 1;
+  font-size: 0.85rem;
+  padding: 6px 8px;
+}
+
+.status-calendar-button {
+  margin-top: 12px;
+}
+
 .add-schedule-btn {
   background: var(--bg-hover);
   border: 1px solid var(--border-color);

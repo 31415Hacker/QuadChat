@@ -111,6 +111,7 @@ import SettingsPage from "./components/SettingsPage.jsx";
 import DeveloperDashboard, { DashboardRestricted } from "./components/DeveloperDashboard.jsx";
 import {
   StatusModal,
+  StatusCalendarModal,
   NewDmModal,
   AnalyticsModal,
   CallInviteModal,
@@ -273,9 +274,10 @@ export default function App() {
   const [areUserSettingsReady, setAreUserSettingsReady] = useState(false);
   const cloudPreferencesRef = useRef("");
   const [statusModalOpen, setStatusModalOpen] = useState(false);
+  const [statusCalendarOpen, setStatusCalendarOpen] = useState(false);
   const [callsView, setCallsView] = useState(false);
   const [editStatus, setEditStatus] = useState({ mode: "active", text: "" });
-  const [scheduledBusy, setScheduledBusy] = useState([]);
+  const [calendarItems, setCalendarItems] = useState([]);
   const [error, setError] = useState("");
   const [magicLinkEmail, setMagicLinkEmail] = useState("");
   const [magicLinkUrl, setMagicLinkUrl] = useState("");
@@ -1361,16 +1363,20 @@ export default function App() {
   useEffect(() => {
     if (!user || !sessionUserId) return;
     const profile = profiles[sessionUserId];
-    if (!profile?.status?.scheduledBusy?.length) return;
+    if (!profile?.status || (!profile.status.scheduledBusy?.length && !profile.status.calendarActive)) return;
 
     const check = () => {
       const now = Date.now();
-      const inBusy = profile.status.scheduledBusy.some(
-        (s) => now >= s.start?.toDate() && now <= s.end?.toDate()
-      );
-      if (inBusy && profile.status.mode !== "busy") {
+      const item = profile.status.scheduledBusy
+        .filter((s) => now >= s.start?.toDate() && now < s.end?.toDate())
+        .sort((a, b) => b.start?.toDate() - a.start?.toDate())[0];
+      const mode = item ? (item.mode === "custom-busy" ? "busy" : item.mode || "busy") : (profile.status.manualMode || "active");
+      const text = item
+        ? (item.mode === "custom-busy" ? (item.customText || item.title || "") : (item.mode === "busy" ? item.title || "" : ""))
+        : (profile.status.manualText || "");
+      if (profile.status.mode !== mode || profile.status.text !== text || Boolean(profile.status.calendarActive) !== Boolean(item)) {
         setDoc(doc(db, "users", sessionUserId), {
-          status: { ...profile.status, mode: "busy" }
+          status: { ...profile.status, mode, text, calendarActive: Boolean(item) }
         }, { merge: true });
       }
     };
@@ -1392,22 +1398,21 @@ export default function App() {
     if (!statusModalOpen || !sessionUserId) return;
     const profile = profiles[sessionUserId];
     const s = profile?.status;
-    setEditStatus({ mode: s?.mode || "active", text: s?.text || "" });
-    setScheduledBusy(
-      ((s?.scheduledBusy || []).map((sb) => ({
-        start: sb.start?.toDate(),
-        end: sb.end?.toDate()
-      })) || []).sort((a, b) => a.start - b.start).reduce((acc, cur) => {
-        if (acc.length === 0) return [cur];
-        const last = acc[acc.length - 1];
-        if (cur.start <= last.end) {
-          if (cur.end > last.end) last.end = cur.end;
-          return acc;
-        }
-        return [...acc, cur];
-      }, [])
-    );
+    setEditStatus({ mode: s?.manualMode || s?.mode || "active", text: s?.manualText || s?.text || "" });
   }, [statusModalOpen, sessionUserId, profiles]);
+
+  useEffect(() => {
+    if (!statusCalendarOpen || !sessionUserId) return;
+    const entries = profiles[sessionUserId]?.status?.scheduledBusy || [];
+    setCalendarItems(entries.map((item, index) => ({
+      id: item.id || `${item.start?.toMillis?.() || index}-${index}`,
+      title: item.title || "Busy time",
+      start: item.start?.toDate?.() || new Date(item.start),
+      end: item.end?.toDate?.() || new Date(item.end),
+      mode: item.mode || "busy",
+      customText: item.customText || ""
+    })).filter((item) => !Number.isNaN(item.start.getTime()) && !Number.isNaN(item.end.getTime())));
+  }, [statusCalendarOpen, sessionUserId, profiles]);
 
   useEffect(() => {
     if (!user) {
@@ -3989,16 +3994,36 @@ export default function App() {
   }
 
   const saveStatus = async () => {
-    const scheduled = scheduledBusy.map((s) => ({
-      start: Timestamp.fromDate(s.start),
-      end: Timestamp.fromDate(s.end)
-    }));
     await setDoc(
       doc(db, "users", sessionUserId),
-      { status: { mode: editStatus.mode, text: editStatus.text, scheduledBusy: scheduled } },
+      {
+        status: {
+          ...(profiles[sessionUserId]?.status || {}),
+          mode: editStatus.mode,
+          text: editStatus.text,
+          manualMode: editStatus.mode,
+          manualText: editStatus.text,
+          calendarActive: false
+        }
+      },
       { merge: true }
     );
     setStatusModalOpen(false);
+  };
+
+  const saveStatusCalendar = async () => {
+    const scheduledBusy = calendarItems.map((item) => ({
+      id: item.id,
+      title: item.title,
+      start: Timestamp.fromDate(item.start),
+      end: Timestamp.fromDate(item.end),
+      mode: item.mode,
+      customText: item.customText || ""
+    }));
+    await setDoc(doc(db, "users", sessionUserId), {
+      status: { ...(profiles[sessionUserId]?.status || {}), scheduledBusy }
+    }, { merge: true });
+    setStatusCalendarOpen(false);
   };
 
   const openGamingPost = () => {
@@ -4191,9 +4216,15 @@ export default function App() {
               setStatusModalOpen={setStatusModalOpen}
               editStatus={editStatus}
               setEditStatus={setEditStatus}
-              scheduledBusy={scheduledBusy}
-              setScheduledBusy={setScheduledBusy}
+              onOpenCalendar={() => { setStatusModalOpen(false); setStatusCalendarOpen(true); }}
               saveStatus={saveStatus}
+            />
+            <StatusCalendarModal
+              isOpen={statusCalendarOpen}
+              onClose={() => setStatusCalendarOpen(false)}
+              items={calendarItems}
+              setItems={setCalendarItems}
+              onSave={saveStatusCalendar}
             />
 
             <NewDmModal
