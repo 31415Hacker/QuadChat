@@ -20,6 +20,7 @@ import { getReplyPreview } from "../utils/messages.jsx";
 import { getInitials, getProfileName } from "../utils/names.js";
 import { formatDuration } from "../utils/format.js";
 import { MAX_MESSAGE_CHARS } from "../constants.js";
+import Dialog from "./Dialog.jsx";
 
 const EmojiPicker = lazy(() => import("./EmojiPicker.jsx"));
 
@@ -68,6 +69,9 @@ export default function Composer({
   const caretRef = useRef(null);
   const emojiRef = useRef(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [showGifPicker, setShowGifPicker] = useState(false);
+  const [gifQuery, setGifQuery] = useState("");
+  const [gifResults, setGifResults] = useState([]);
   const [mention, setMention] = useState(null);
   const [mentionIndex, setMentionIndex] = useState(0);
 
@@ -111,6 +115,15 @@ export default function Composer({
     mentionIndex,
     Math.max(mentionCandidates.length - 1, 0)
   );
+
+  async function searchGifs(event) {
+    event.preventDefault();
+    const key = import.meta.env.VITE_GIPHY_API_KEY;
+    if (!key || !gifQuery.trim()) return;
+    const response = await fetch(`https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(key)}&q=${encodeURIComponent(gifQuery.trim())}&limit=18&rating=pg-13`);
+    const payload = await response.json();
+    setGifResults((payload.data || []).map((gif) => ({ id: gif.id, name: gif.title || "GIF", url: gif.images?.original?.url, preview: gif.images?.fixed_width_small?.url })).filter((gif) => gif.url));
+  }
 
   function refreshMention() {
     const el = composerInputRef.current;
@@ -345,9 +358,8 @@ export default function Composer({
                   <button
                     type="button"
                     onClick={() => {
-                      fileInputRef.current.accept = "image/gif,.gif";
-                      fileInputRef.current.click();
                       setShowAttachMenu(false);
+                      setShowGifPicker(true);
                     }}
                   >
                     <Film size={20} />
@@ -524,6 +536,37 @@ export default function Composer({
           {editingMessage ? <CheckCheck size={20} /> : <Send size={20} />}
         </button>
       </div>
+      {showGifPicker ? (
+        <Dialog ariaLabel="Choose a GIF" className="status-modal" onClose={() => setShowGifPicker(false)}>
+          <div className="status-modal-header">
+            <Film size={18} /><span>Choose a GIF</span>
+            <button className="modal-close" type="button" onClick={() => setShowGifPicker(false)}><X size={18} /></button>
+          </div>
+          <form className="gif-search-form" onSubmit={searchGifs}>
+            <input value={gifQuery} onChange={(event) => setGifQuery(event.target.value)} placeholder="Search GIFs" />
+            <button type="submit">Search</button>
+          </form>
+          {gifResults.length ? <div className="gif-results">{gifResults.map((gif) => (
+            <button key={gif.id} type="button" onClick={async () => {
+              const response = await fetch(gif.url);
+              if (!response.ok) return;
+              addPendingFiles([new File([await response.blob()], `${gif.name}.gif`, { type: "image/gif" })]);
+              setShowGifPicker(false);
+            }}><img src={gif.preview || gif.url} alt={gif.name} /></button>
+          ))}</div> : null}
+          <button
+            className="ghost-button"
+            type="button"
+            onClick={() => {
+              fileInputRef.current.accept = "image/gif,.gif";
+              fileInputRef.current.click();
+              setShowGifPicker(false);
+            }}
+          >
+            Upload a .gif
+          </button>
+        </Dialog>
+      ) : null}
     </form>
   );
 }
