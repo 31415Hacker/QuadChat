@@ -1,4 +1,5 @@
 import { initializeApp } from "firebase/app";
+import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "firebase/app-check";
 import { connectAuthEmulator, getAuth } from "firebase/auth";
 import { connectDatabaseEmulator, getDatabase } from "firebase/database";
 import { connectFunctionsEmulator, getFunctions } from "firebase/functions";
@@ -14,6 +15,18 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 const useFirebaseEmulators = import.meta.env.VITE_USE_FIREBASE_EMULATORS === "true";
+const appCheckSiteKey = import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY;
+
+// App Check tokens are attached automatically to Firebase service requests.
+// Do not initialize reCAPTCHA Enterprise against local emulators.
+if (!useFirebaseEmulators && appCheckSiteKey) {
+  initializeAppCheck(app, {
+    provider: new ReCaptchaEnterpriseProvider(appCheckSiteKey),
+    isTokenAutoRefreshEnabled: true
+  });
+} else if (!useFirebaseEmulators) {
+  console.warn("[QuadChat] Firebase App Check is not configured.");
+}
 
 export const auth = getAuth(app);
 export const db = getFirestore(app);
