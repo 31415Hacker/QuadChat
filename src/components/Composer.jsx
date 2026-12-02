@@ -117,8 +117,7 @@ export default function Composer({
     Math.max(mentionCandidates.length - 1, 0)
   );
 
-  async function searchGifs(event) {
-    event.preventDefault();
+  async function searchGifs() {
     const key = import.meta.env.VITE_GIPHY_API_KEY;
     if (!key || !gifQuery.trim()) return;
     const { data } = await new GiphyFetch(key).search(gifQuery.trim(), { limit: 18, rating: "pg-13" });
@@ -547,10 +546,20 @@ export default function Composer({
             <Film size={18} /><span>Choose a GIF</span>
             <button className="modal-close" type="button" onClick={() => setShowGifPicker(false)}><X size={18} /></button>
           </div>
-          <form className="gif-search-form" onSubmit={searchGifs}>
-            <input value={gifQuery} onChange={(event) => setGifQuery(event.target.value)} placeholder="Search GIFs" />
-            <button type="submit">Search</button>
-          </form>
+          <div className="gif-search-form">
+            <input
+              value={gifQuery}
+              onChange={(event) => setGifQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  searchGifs();
+                }
+              }}
+              placeholder="Search GIFs"
+            />
+            <button type="button" onClick={searchGifs}>Search</button>
+          </div>
           {gifResults.length ? <div className="gif-results">{gifResults.map((gif) => (
             <button key={gif.id} type="button" onClick={async () => {
               const response = await fetch(gif.url);
