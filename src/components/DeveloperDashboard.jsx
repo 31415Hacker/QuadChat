@@ -58,8 +58,10 @@ function StatTable({ rows }) {
 
 function ProviderMetricsChart({ history = [], series }) {
   const [hoveredPoint, setHoveredPoint] = useState(null);
+  const [visibleSeries, setVisibleSeries] = useState({});
   const samples = history.slice(-288);
   if (!samples.length) return <p className="developer-dashboard-note">Collecting the first cloud metric sample…</p>;
+  const displayedSeries = series.filter((metric) => visibleSeries[metric.key] !== false);
   const width = 760;
   const height = 260;
   const top = 18;
@@ -67,7 +69,7 @@ function ProviderMetricsChart({ history = [], series }) {
   const left = 72;
   const right = 18;
   const chartHeight = height - top - bottom;
-  const valueMax = Math.max(1, ...series.flatMap((metric) => samples.map((sample) => Number(sample[metric.key] || 0))));
+  const valueMax = Math.max(1, ...displayedSeries.flatMap((metric) => samples.map((sample) => Number(sample[metric.key] || 0))));
   const yTicks = Array.from({ length: 6 }, (_, index) => (valueMax / 5) * index);
   const xTickCount = Math.min(6, samples.length);
   const xTickIndexes = Array.from({ length: xTickCount }, (_, index) => (
@@ -87,7 +89,7 @@ function ProviderMetricsChart({ history = [], series }) {
         ))}
         <line className="developer-dashboard-chart-axis" x1={left} x2={width - right} y1={top + chartHeight} y2={top + chartHeight} />
         <line className="developer-dashboard-chart-axis" x1={left} x2={left} y1={top} y2={top + chartHeight} />
-        {series.map((metric) => {
+        {displayedSeries.map((metric) => {
           const points = samples.map((sample, index) => {
             const value = Number(sample[metric.key] || 0);
             return `${pointX(index)},${pointY(value)}`;
@@ -116,17 +118,26 @@ function ProviderMetricsChart({ history = [], series }) {
         <text textAnchor="middle" x={(left + width - right) / 2} y={height - 4}>Time</text>
         <text textAnchor="middle" transform={`translate(15 ${(top + chartHeight / 2)}) rotate(-90)`}>Value</text>
       </svg>
-      <div className="developer-dashboard-chart-legend">
+      <fieldset className="developer-dashboard-chart-legend">
+        <legend>Show graph data</legend>
         {series.map((metric) => (
-          <span key={metric.key}><i style={{ background: metric.color }} />{metric.label}: {Number(samples[samples.length - 1][metric.key] || 0).toLocaleString()}</span>
+          <label key={metric.key}>
+            <input
+              checked={visibleSeries[metric.key] !== false}
+              onChange={() => setVisibleSeries((current) => ({ ...current, [metric.key]: current[metric.key] === false }))}
+              type="checkbox"
+            />
+            <i style={{ background: metric.color }} />
+            {metric.label}: {Number(samples[samples.length - 1][metric.key] || 0).toLocaleString()}
+          </label>
         ))}
-      </div>
+      </fieldset>
       <p className="developer-dashboard-chart-hover">
         {hoveredPoint
           ? `${hoveredPoint.label}: ${hoveredPoint.value.toLocaleString()} · ${new Date(hoveredPoint.at).toLocaleString()}`
-          : "Hover a chart point to inspect its exact value."}
+          : displayedSeries.length ? "Hover a chart point to inspect its exact value." : "Select a data type above to show it on the graph."}
       </p>
-      <p className="developer-dashboard-note">Cloud history samples every minute. Hover a point for its exact value and timestamp.</p>
+      <p className="developer-dashboard-note">Cloud history samples every minute for every provider. This checklist only changes what is shown.</p>
     </div>
   );
 }

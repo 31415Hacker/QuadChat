@@ -5620,18 +5620,37 @@ button.user-avatar--clickable:focus-visible {
 }
 
 .developer-dashboard-chart-legend {
+  border: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 10px 16px;
   margin-top: 12px;
+  padding: 0;
 }
 
-.developer-dashboard-chart-legend span {
+.developer-dashboard-chart-legend legend {
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 0;
+  width: 100%;
+}
+
+.developer-dashboard-chart-legend label {
   align-items: center;
   color: var(--text-secondary);
+  cursor: pointer;
   display: inline-flex;
   font-size: 0.8rem;
   gap: 6px;
+}
+
+.developer-dashboard-chart-legend input {
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+  height: 14px;
+  margin: 0;
+  width: 14px;
 }
 
 .developer-dashboard-chart-legend i {
