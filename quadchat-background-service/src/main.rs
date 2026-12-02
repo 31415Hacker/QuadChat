@@ -35,6 +35,7 @@ const DEFAULT_AUTHORIZE_URL: &str = "https://quad-chat.com/companion-authorize.h
 const KEYRING_SERVICE: &str = "QuadChat Local OAuth Test";
 const KEYRING_ACCOUNT: &str = "local-device-token";
 const RICH_PRESENCE_INTERVAL: Duration = Duration::from_secs(20);
+const AFK_AFTER: Duration = Duration::from_secs(10 * 60);
 const COMPANION_RELEASE_API: &str = "https://api.github.com/repos/31415Hacker/QuadChat/releases/tags/background-service-latest";
 const COMPANION_BUILD_API: &str = "https://api.github.com/repos/31415Hacker/QuadChat/actions/workflows/build-background-service.yml/runs?branch=main&per_page=1";
 
@@ -817,6 +818,67 @@ fn report_rich_presence(credential: &credentials::DeviceCredential, game: Option
     if response.status().is_success() { Ok(()) } else { Err(format!("Presence update failed ({})", response.status())) }
 }
 
+#[cfg(target_os = "windows")]
+fn system_idle_duration() -> Option<Duration> {
+    #[repr(C)]
+    struct LastInputInfo { cb_size: u32, dw_time: u32 }
+    extern "system" {
+        fn GetLastInputInfo(info: *mut LastInputInfo) -> i32;
+        fn GetTickCount() -> u32;
+    }
+    let mut input = LastInputInfo { cb_size: std::mem::size_of::<LastInputInfo>() as u32, dw_time: 0 };
+    unsafe { (GetLastInputInfo(&mut input) != 0).then_some(Duration::from_millis(GetTickCount().wrapping_sub(input.dw_time) as u64)) }
+}
+
+#[cfg(target_os = "macos")]
+fn system_idle_duration() -> Option<Duration> {
+    let output = Command::new("ioreg").args(["-c", "IOHIDSystem"]).output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let nanos = text.split("HIDIdleTime = ").nth(1)?
+        .split_whitespace().next()?.parse::<u64>().ok()?;
+    Some(Duration::from_nanos(nanos))
+}
+
+#[cfg(target_os = "linux")]
+fn system_idle_duration() -> Option<Duration> {
+    // Freedesktop ScreenSaver is supported by common Linux desktop sessions,
+    // including GNOME and KDE. X11 sessions that do not expose it can use
+    // xprintidle, if installed.
+    let output = Command::new("gdbus").args([
+        "call", "--session", "--dest", "org.freedesktop.ScreenSaver",
+        "--object-path", "/org/freedesktop/ScreenSaver",
+        "--method", "org.freedesktop.ScreenSaver.GetSessionIdleTime"
+    ]).output().ok();
+    let millis = output.as_ref()
+        .filter(|result| result.status.success())
+        .and_then(|result| String::from_utf8_lossy(&result.stdout)
+            .split(|character: char| !character.is_ascii_digit())
+            .find(|part| !part.is_empty())
+            .and_then(|part| part.parse::<u64>().ok()))
+        .or_else(|| Command::new("xprintidle").output().ok()
+            .filter(|result| result.status.success())
+            .and_then(|result| String::from_utf8_lossy(&result.stdout).trim().parse::<u64>().ok()))?;
+    Some(Duration::from_millis(millis))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+fn system_idle_duration() -> Option<Duration> { None }
+
+fn system_is_afk() -> bool { system_idle_duration().is_some_and(|idle| idle >= AFK_AFTER) }
+
+fn report_afk(credential: &credentials::DeviceCredential, afk: bool) -> Result<(), String> {
+    let response = reqwest::blocking::Client::new()
+        .post(format!("{}/companion/afk", credential.worker_url.trim_end_matches('/')))
+        .json(&serde_json::json!({
+            "userId": credential.subject,
+            "deviceId": credential.device_id,
+            "token": credential.access_token,
+            "afk": afk
+        }))
+        .send().map_err(|error| error.to_string())?;
+    if response.status().is_success() { Ok(()) } else { Err(format!("AFK update failed ({})", response.status())) }
+}
+
 fn start_rich_presence_reporter(credential: credentials::DeviceCredential) {
     if RICH_PRESENCE_REPORTER_STARTED.swap(true, Ordering::SeqCst) {
         return;
@@ -825,7 +887,28 @@ fn start_rich_presence_reporter(credential: credentials::DeviceCredential) {
         let mut system = System::new_all();
         let mut was_shared = false;
         let mut last_activity = None;
+        let mut last_afk = None;
+        let mut previous_tick = SystemTime::now();
+        let mut suspended_afk = false;
         loop {
+            let now = SystemTime::now();
+            // A gap substantially longer than our reporting interval means the
+            // OS suspended the companion. Keep AFK true after resume until the
+            // user supplies fresh input.
+            let resumed = now.duration_since(previous_tick).unwrap_or_default() > RICH_PRESENCE_INTERVAL + RICH_PRESENCE_INTERVAL;
+            previous_tick = now;
+            if resumed { suspended_afk = true; }
+            if suspended_afk && system_idle_duration().is_some_and(|idle| idle < Duration::from_secs(5)) {
+                suspended_afk = false;
+            }
+            let afk = suspended_afk || system_is_afk();
+            if last_afk != Some(afk) {
+                if let Err(error) = report_afk(&credential, afk) { eprintln!("[AFK] {error}"); }
+                last_afk = Some(afk);
+            } else if afk {
+                // Refresh the short server-side lease while the user remains away.
+                if let Err(error) = report_afk(&credential, true) { eprintln!("[AFK] {error}"); }
+            }
             let enabled = credentials::rich_presence_enabled().unwrap_or(false);
             let game = enabled.then(|| detect_game_activity(&mut system)).flatten();
             if game != last_activity {

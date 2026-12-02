@@ -4,12 +4,14 @@ export function usePresence(user) {
   const [onlineUsers, setOnlineUsers] = useState(new Set());
   const [presenceReady, setPresenceReady] = useState(false);
   const [richPresence, setRichPresence] = useState({});
+  const [afkUsers, setAfkUsers] = useState(new Set());
 
   useEffect(() => {
     if (!user) {
       setOnlineUsers(new Set());
       setPresenceReady(false);
       setRichPresence({});
+      setAfkUsers(new Set());
       return;
     }
 
@@ -25,6 +27,17 @@ export function usePresence(user) {
     const maxReconnectDelay = 30000;
     let closed = false;
     let pingInterval = null;
+    let afkExpiryTimer = null;
+
+    function scheduleAfkExpiry(entries) {
+      if (afkExpiryTimer) clearTimeout(afkExpiryTimer);
+      const expiries = Object.values(entries || {}).map((entry) => entry?.expiresAt).filter((value) => Number.isFinite(value) && value > Date.now());
+      if (!expiries.length) return;
+      afkExpiryTimer = setTimeout(() => {
+        setAfkUsers((current) => new Set([...current].filter((userId) => entries[userId]?.expiresAt > Date.now())));
+        scheduleAfkExpiry(entries);
+      }, Math.max(1, Math.min(...expiries) - Date.now() + 50));
+    }
 
     function clearPingInterval() {
       if (pingInterval) {
@@ -62,6 +75,9 @@ export function usePresence(user) {
             clearPingInterval();
             setOnlineUsers(new Set(data.onlineUsers));
             setRichPresence(data.richPresence && typeof data.richPresence === "object" ? data.richPresence : {});
+            const afk = data.afk && typeof data.afk === "object" ? data.afk : {};
+            setAfkUsers(new Set(Object.keys(afk).filter((userId) => afk[userId]?.expiresAt > Date.now())));
+            scheduleAfkExpiry(afk);
             setPresenceReady(true);
             pingInterval = setInterval(() => {
               if (ws?.readyState !== WebSocket.OPEN || !authenticated) {
@@ -89,6 +105,16 @@ export function usePresence(user) {
               else delete next[data.userId];
               return next;
             });
+          } else if (data.type === "afk" && authenticated && typeof data.userId === "string") {
+            setAfkUsers((current) => {
+              const next = new Set(current);
+              if (data.afk && Number(data.expiresAt) > Date.now()) next.add(data.userId);
+              else next.delete(data.userId);
+              return next;
+            });
+            if (data.afk && Number(data.expiresAt) > Date.now()) {
+              setTimeout(() => setAfkUsers((current) => new Set([...current].filter((userId) => userId !== data.userId))), Number(data.expiresAt) - Date.now() + 50);
+            }
           }
         } catch (e) {
           console.error("Presence WS parse error:", e);
@@ -116,9 +142,10 @@ export function usePresence(user) {
       closed = true;
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
       clearPingInterval();
+      if (afkExpiryTimer) clearTimeout(afkExpiryTimer);
       if (ws) ws.close();
     };
   }, [user]);
 
-  return [onlineUsers, setOnlineUsers, presenceReady, richPresence];
+  return [onlineUsers, setOnlineUsers, presenceReady, richPresence, afkUsers];
 }

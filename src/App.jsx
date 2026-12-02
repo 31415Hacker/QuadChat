@@ -426,7 +426,7 @@ export default function App() {
     }
   };
 
-  const [onlineUsers, , presenceReady, richPresence] = usePresence(user);
+  const [onlineUsers, , presenceReady, richPresence, afkUsers] = usePresence(user);
   const profileIdsKey = useMemo(() => Object.keys(profiles).sort().join("|"), [profiles]);
 
   const processedCompanionCommandIdsRef = useRef(new Set());
@@ -4388,6 +4388,7 @@ export default function App() {
                   profiles={profiles}
                   sessionUserId={sessionUserId}
                   onlineUsers={onlineUsers}
+                  afkUsers={afkUsers}
                   richPresence={richPresence}
                   companionConnectedUserIds={companionConnectedUserIds}
                   openUserAnalytics={openUserAnalytics}

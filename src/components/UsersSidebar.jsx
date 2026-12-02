@@ -1,4 +1,4 @@
-import { Check, LoaderCircle, MessageCircle, Mic, MicOff, Phone, Users } from "lucide-react";
+import { Check, Info, LoaderCircle, MessageCircle, Mic, MicOff, Phone, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import RelativeTime from "./RelativeTime.jsx";
 import { getInitials, getProfileName, isAdminEmail } from "../utils/names.js";
@@ -8,6 +8,7 @@ export default function UsersSidebar({
   profiles,
   sessionUserId,
   onlineUsers,
+  afkUsers,
   richPresence,
   companionConnectedUserIds,
   openUserAnalytics,
@@ -117,6 +118,9 @@ export default function UsersSidebar({
                     onClick={() => openUserAnalytics(profile)}
                   >
                     <span className="user-name-text" title={name}>{name}</span>
+                    {userActive && afkUsers?.has(profile.id) ? (
+                      <span className="user-afk-label" title="This AFK label is automatic and may not reflect the user's actual availability.">AFK <Info aria-label="This AFK label is automatic and may not reflect the user's actual availability." size={12} /></span>
+                    ) : null}
                     {isInGroupCall ? (
                       <span className="group-call-indicator" title="In group call">
                         <Users size={11} />

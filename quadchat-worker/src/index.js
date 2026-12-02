@@ -722,6 +722,23 @@ async function handleCompanionRichPresence(request, env) {
   } catch (error) { console.error("[COMPANION] rich presence failed", error); return json({ error: "presence_failed" }, 500, corsHeaders); }
 }
 
+async function handleCompanionAfk(request, env) {
+  const corsHeaders = getCorsHeaders(request);
+  try {
+    const { userId, deviceId, token, afk } = await request.json();
+    if (typeof userId !== "string" || typeof deviceId !== "string" || typeof token !== "string" || typeof afk !== "boolean") {
+      return json({ error: "invalid_afk" }, 400, corsHeaders);
+    }
+    const relay = env.COMPANION_RELAY.get(env.COMPANION_RELAY.idFromName(userId));
+    if (!(await relay.validateDevice(deviceId, token))) return json({ error: "authorization_required" }, 401, corsHeaders);
+    await env.PRESENCE.get(env.PRESENCE.idFromName("global-presence")).setAfk(userId, afk);
+    return json({ saved: true }, 200, corsHeaders);
+  } catch (error) {
+    console.error("[COMPANION] AFK update failed", error);
+    return json({ error: "afk_failed" }, 500, corsHeaders);
+  }
+}
+
 function normalizeServerAddressPrivacy(value) {
   const mode = value?.mode === "allowlist" ? "allowlist" : "blocklist";
   const addresses = Array.isArray(value?.addresses)
@@ -982,6 +999,7 @@ export default {
     if (request.method === "PUT" && url.pathname === "/companion/preferences") return handleCompanionPreferences(request, env);
     if (request.method === "POST" && url.pathname === "/companion/action") return handleCompanionAction(request, env);
     if (request.method === "POST" && url.pathname === "/companion/rich-presence") return handleCompanionRichPresence(request, env);
+    if (request.method === "POST" && url.pathname === "/companion/afk") return handleCompanionAfk(request, env);
     if ((request.method === "GET" || request.method === "PUT") && url.pathname === "/rich-presence/privacy") return handleRichPresencePrivacy(request, env);
     if (request.method === "POST" && url.pathname === "/rich-presence/server-address") return handleRichPresenceServerAddress(request, env);
     if (request.method === "POST" && url.pathname === "/companion/notify") {
@@ -1182,6 +1200,28 @@ export class PresenceServer extends DurableObject {
     }
     if (changed) await this.ctx.storage.put("richPresence", entries);
     return active;
+  }
+
+  async activeAfk() {
+    const entries = (await this.ctx.storage.get("afk")) || {};
+    const now = Date.now();
+    let changed = false;
+    for (const [userId, entry] of Object.entries(entries)) {
+      if (!entry || !Number.isFinite(entry.expiresAt) || entry.expiresAt <= now) {
+        delete entries[userId];
+        changed = true;
+      }
+    }
+    if (changed) await this.ctx.storage.put("afk", entries);
+    return entries;
+  }
+
+  async setAfk(userId, afk) {
+    const entries = (await this.ctx.storage.get("afk")) || {};
+    if (afk) entries[userId] = { expiresAt: Date.now() + 50_000 };
+    else delete entries[userId];
+    await this.ctx.storage.put("afk", entries);
+    this.broadcast({ type: "afk", userId, afk, expiresAt: entries[userId]?.expiresAt || null });
   }
 
   async pruneRichPresence() {
