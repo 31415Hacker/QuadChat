@@ -82,12 +82,12 @@ describe("JinxRoom", () => {
     }
   });
 
-  it("does not match out-of-order messages more than 500ms apart", async () => {
+  it("does not match out-of-order messages more than 1000ms apart", async () => {
     const room = env.JINX_ROOM.get(env.JINX_ROOM.idFromName(`out-of-order-far-${crypto.randomUUID()}`));
     try {
       await runInDurableObject(room, async (instance, state) => {
         const now = Date.now();
-        await instance.processMessage({ messageId: "later", userId: "b", text: "hello", timestamp: now + 1000 });
+        await instance.processMessage({ messageId: "later", userId: "b", text: "hello", timestamp: now + 1001 });
         await instance.processMessage({ messageId: "earlier", userId: "a", text: "hello", timestamp: now });
         const game = await state.storage.get("game");
         expect(game.matches).toHaveLength(0);

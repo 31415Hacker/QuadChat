@@ -2,11 +2,19 @@ import { describe, expect, it } from "vitest";
 import { advanceJinx, resolveJinx, countJinxMentions, everyoneActiveJinxed } from "../src/jinx.js";
 
 describe("jinx matches", () => {
+  it("accepts the 1000ms match and 4-second claim boundaries", () => {
+    let state = advanceJinx(null, { userId: "a", text: "hi", now: 1000 }).state;
+    state = advanceJinx(state, { userId: "b", text: "hi", now: 2000 }).state;
+    expect(state.matches[0].deadline).toBe(6000);
+    state = advanceJinx(state, { userId: "a", text: "jinx", now: 6000 }).state;
+    expect(resolveJinx(advanceJinx(state, { userId: "c", text: "", now: 6001 }).completed[0])).toEqual(["b"]);
+  });
+
   it("mutes only the other participant when one claims", () => {
     let state = advanceJinx(null, { userId: "a", text: "Hello", now: 1000 }).state;
     state = advanceJinx(state, { userId: "b", text: "hello", now: 1500 }).state;
-    state = advanceJinx(state, { userId: "a", text: "jinx", now: 3499 }).state;
-    const result = advanceJinx(state, { userId: "c", text: "", now: 3501 });
+    state = advanceJinx(state, { userId: "a", text: "jinx", now: 5499 }).state;
+    const result = advanceJinx(state, { userId: "c", text: "", now: 5501 });
     expect(resolveJinx(result.completed[0])).toEqual(["b"]);
   });
 
@@ -15,13 +23,13 @@ describe("jinx matches", () => {
     state = advanceJinx(state, { userId: "b", text: "hi", now: 1100 }).state;
     state = advanceJinx(state, { userId: "a", text: "jinx", now: 1200 }).state;
     state = advanceJinx(state, { userId: "b", text: "jinx", now: 1300 }).state;
-    const result = advanceJinx(state, { userId: "c", text: "", now: 3101 });
+    const result = advanceJinx(state, { userId: "c", text: "", now: 5101 });
     expect(resolveJinx(result.completed[0]).sort()).toEqual(["a", "b"]);
   });
 
-  it("does not match messages more than 500ms apart", () => {
+  it("does not match messages more than 1000ms apart", () => {
     let state = advanceJinx(null, { userId: "a", text: "hi", now: 1000 }).state;
-    state = advanceJinx(state, { userId: "b", text: "hi", now: 1501 }).state;
+    state = advanceJinx(state, { userId: "b", text: "hi", now: 2001 }).state;
     expect(state.matches).toEqual([]);
   });
 
