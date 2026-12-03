@@ -49,6 +49,13 @@ service cloud.firestore {
       );
     }
 
+    function isNotJinxMuted() {
+      return currentUserExists() && (
+        !("jinxMuted" in currentUserDoc().data) ||
+        currentUserDoc().data.jinxMuted != true
+      );
+    }
+
     // A real, active member always has a profile document. Deleted accounts
     // lose theirs immediately, while their ID token can stay valid for up to
     // an hour — so existence (plus not banned) is the source of truth here,
@@ -127,6 +134,7 @@ service cloud.firestore {
 
       allow create: if isActiveUser()
         && isNotMuted()
+        && isNotJinxMuted()
         && request.resource.data.userId == request.auth.uid
         && request.resource.data.keys().hasOnly([
           "text", "userId", "createdAt", "adminCommand", "command",
@@ -253,6 +261,7 @@ service cloud.firestore {
 
       allow create: if signedIn()
         && !isDeletedUser(userId)
+        && !request.resource.data.keys().hasAny(["jinxMuted", "jinxGeneration"])
         && !(('isAdmin' in request.resource.data && request.resource.data.isAdmin == true) &&
                request.resource.data.keys().hasAny(["muted", "mutedUntil", "mutedBy", "mutedUpdatedAt", "spamMuteLevel", "voiceMuted", "voiceMutedUntil", "voiceMutedBy", "voiceMutedUpdatedAt", "voiceMutedTemporary", "voiceMutedTemporaryUntil", "voiceMutedTemporaryBy", "voiceMutedTemporaryUpdatedAt"]))
         && (!("bio" in request.resource.data) ||
@@ -270,6 +279,7 @@ service cloud.firestore {
       ;
 
       allow update: if signedIn()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["jinxMuted", "jinxGeneration"])
         && !(isProtectedAdminTarget() &&
                request.resource.data.diff(resource.data).affectedKeys().hasAny(["muted", "mutedUntil", "mutedBy", "mutedUpdatedAt", "voiceMuted", "voiceMutedUntil", "voiceMutedBy", "voiceMutedUpdatedAt", "voiceMutedTemporary", "voiceMutedTemporaryUntil", "voiceMutedTemporaryBy", "voiceMutedTemporaryUpdatedAt"]))
         && (!("bio" in request.resource.data) ||
@@ -337,7 +347,8 @@ service cloud.firestore {
     // App Settings
     match /settings/app {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if isAdmin()
+        && (!("jinxEnabled" in request.resource.data) || request.resource.data.jinxEnabled is bool);
     }
 
     // Deletion tombstones — server (admin SDK) only

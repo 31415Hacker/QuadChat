@@ -1,5 +1,11 @@
 # Versioning
 
+# Agent Operations
+
+- If GitHub SSH authentication fails because the SSH key/agent is unavailable, ask the user exactly: **"Please open KeePassXC and unlock the database for GitHub SSH Access"**. Provide only the option **"Done, I did it"**. Do not retry SSH pushes or use another credential path until the user confirms.
+- A deployment workflow succeeding is not sufficient verification for a production fix. Verify the affected behavior end-to-end against the deployed service (for example, make a real WebSocket connection after a Worker deploy) before reporting that it is fixed.
+- Prevent Cloudflare Durable Objects free-tier exhaustion. The current free-tier limit is 13,000 GB-s/day and resets at 00:00 UTC. Long-lived WebSockets must use the Durable Object WebSocket Hibernation API; do not use regular accepted WebSockets or timers/intervals that keep an object resident unless their duration use is explicitly justified and monitored.
+
 Current: 2.3.0
 Rules:
 - Bump patch (last number) by 1 on every non-testing/developing commit

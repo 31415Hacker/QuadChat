@@ -1,4 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
+import { verifyJinxMessage } from "./verify-jinx-message.js";
+import { advanceJinx, resolveJinx, countJinxMentions } from "./jinx.js";
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const FIREBASE_SERVER_SCOPES = [
@@ -83,7 +85,11 @@ export function findStandaloneProfanity(originalText, censoredText) {
     if (lettersRemaining.length > 0) continue;
 
     const word = originalChunks[i].replace(/[^a-zA-Z0-9]/g, "");
-    if (word) caught.push(word);
+    // PurgoMalum occasionally censors harmless one- or two-character tokens
+    // (for example, a single "D" in spaced-out text). No supported profanity
+    // is that short, so rejecting them prevents an automatic mute false
+    // positive while retaining normal three-character words such as "ass".
+    if (word.length >= 3) caught.push(word);
   }
 
   return caught;
@@ -156,8 +162,48 @@ async function commitFirestoreWrites(account, writes) {
   });
   if (!response.ok) {
     const text = await response.text();
-    throw new Error(`Firestore commit failed: ${response.status} ${text}`);
+    let firestoreStatus = "";
+    try { firestoreStatus = JSON.parse(text)?.error?.status || ""; } catch {}
+    throw Object.assign(new Error(`Firestore commit failed: ${response.status} ${text}`), { status: response.status, firestoreStatus });
   }
+}
+
+async function clearUnregisteredJinxMutes(account) {
+  const token = await getAccessToken(account);
+  const base = `${FIRESTORE_BASE}/${databasePath(account)}/documents`;
+  // Repeat a bounded query until no matching documents remain. Update-time
+  // preconditions prevent clearing a profile that changed after it was read.
+  for (let batch = 0; batch < 100; batch++) {
+    const response = await fetch(`${base}:runQuery`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: "users" }],
+          where: { fieldFilter: { field: { fieldPath: "jinxMuted" }, op: "EQUAL", value: { booleanValue: true } } },
+          limit: 100
+        }
+      })
+    });
+    if (!response.ok) throw new Error(`Jinx profile query failed: ${response.status}`);
+    const entries = (await response.json()).map((entry) => entry.document).filter(Boolean);
+    if (!entries.length) return;
+    for (const document of entries) {
+      if (!document.name || !document.updateTime) throw new Error("Invalid Jinx profile document");
+      try {
+        await commitFirestoreWrites(account, [{
+          update: { name: document.name, fields: { jinxMuted: { booleanValue: false } } },
+          updateMask: { fieldPaths: ["jinxMuted"] },
+          currentDocument: { updateTime: document.updateTime }
+        }]);
+      } catch (error) {
+        if (error.status !== 409 && error.status !== 412 && error.firestoreStatus !== "FAILED_PRECONDITION") throw error;
+        // Re-query rather than overwriting the newer profile version.
+        break;
+      }
+    }
+  }
+  throw new Error("Jinx profile cleanup exceeded batch limit");
 }
 
 export function buildBadMessageWrite(account, uid, text, channel, words) {
@@ -206,6 +252,36 @@ export function buildAutoMuteWrite(account, uid, durationMs = AUTO_MUTE_DURATION
       ...(Number.isInteger(spamMuteLevel) ? [{ fieldPath: "spamMuteLevelUpdatedAt", setToServerValue: "REQUEST_TIME" }] : [])
     ]
   };
+}
+
+export function buildJinxMuteWrite(account, uid, muted) {
+  return {
+    update: {
+      name: `${databasePath(account)}/documents/users/${uid}`,
+      fields: { jinxMuted: { booleanValue: muted } }
+    },
+    updateMask: { fieldPaths: ["jinxMuted"] },
+    currentDocument: { exists: true }
+  };
+}
+
+export function buildGenerationCheckedJinxWrite(account, uid, muted, generation, updateTime) {
+  return {
+    update: {
+      name: `${databasePath(account)}/documents/users/${uid}`,
+      fields: {
+        jinxMuted: { booleanValue: muted },
+        jinxGeneration: { stringValue: generation }
+      }
+    },
+    updateMask: { fieldPaths: ["jinxMuted", "jinxGeneration"] },
+    currentDocument: { updateTime }
+  };
+}
+
+export function remainingJinxWrites(current, written) {
+  const generations = new Set(written.map((entry) => entry.generation));
+  return current.filter((entry) => !generations.has(entry.generation));
 }
 
 export function buildSpamIncidentWrite(account, uid, text, channel, limit, windowSeconds, reason = "spam") {
@@ -690,6 +766,48 @@ async function handleCompanionAction(request, env) {
       if (!response.ok) throw new Error("call_action_unavailable");
       return json({ queued: true }, 200, corsHeaders);
     }
+    if (action === "private_call_get") {
+      if (typeof channel !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(channel)) return json({ error: "invalid_call" }, 400, corsHeaders);
+      const accessToken = await getAccessToken(account);
+      const response = await fetch(`https://${account.project_id}-default-rtdb.firebaseio.com/calls/${encodeURIComponent(channel)}.json`, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      });
+      const call = response.ok ? await response.json() : null;
+      if (!call || (call.callerId !== userId && call.calleeId !== userId)) return json({ error: "call_not_available" }, 404, corsHeaders);
+      return json({ call }, 200, corsHeaders);
+    }
+    if (action === "private_call_signal") {
+      if (typeof channel !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(channel) || !text) return json({ error: "invalid_call_signal" }, 400, corsHeaders);
+      let signal;
+      try { signal = JSON.parse(text); } catch { return json({ error: "invalid_call_signal" }, 400, corsHeaders); }
+      if (!signal || !["offer", "answer", "candidate"].includes(signal.type) || (signal.type !== "candidate" && (typeof signal.sdp !== "string" || signal.sdp.length > 100_000))) return json({ error: "invalid_call_signal" }, 400, corsHeaders);
+      if (signal.type === "candidate" && (typeof signal.candidate !== "object" || JSON.stringify(signal.candidate).length > 10_000)) return json({ error: "invalid_call_signal" }, 400, corsHeaders);
+      const accessToken = await getAccessToken(account);
+      const base = `https://${account.project_id}-default-rtdb.firebaseio.com/calls/${encodeURIComponent(channel)}`;
+      const callResponse = await fetch(`${base}.json`, { headers: { Authorization: `Bearer ${accessToken}` } });
+      const call = callResponse.ok ? await callResponse.json() : null;
+      if (!call || !["calling", "connected", "reconnecting"].includes(call.status) || (call.callerId !== userId && call.calleeId !== userId)) return json({ error: "call_not_available" }, 404, corsHeaders);
+      const role = call.callerId === userId ? "caller" : "callee";
+      let path;
+      let value;
+      if (signal.type === "offer") {
+        path = `renego/offer_${encodeURIComponent(userId)}`;
+        value = { type: "offer", sdp: signal.sdp, nativeCompanion: true, createdAt: Date.now() };
+      } else if (signal.type === "answer") {
+        path = call.status === "calling" ? "answer" : `renego/answer_${encodeURIComponent(userId)}`;
+        value = { type: "answer", sdp: signal.sdp, nativeCompanion: true, createdAt: Date.now() };
+      } else {
+        path = `candidates/${role}/${crypto.randomUUID()}`;
+        value = signal.candidate;
+      }
+      const write = await fetch(`${base}/${path}.json`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify(value)
+      });
+      if (!write.ok) throw new Error("call_signal_write_failed");
+      return json({ sent: true }, 200, corsHeaders);
+    }
     if (action !== "send_message" || typeof channel !== "string" || typeof text !== "string" || !text.trim() || text.length > 500) return json({ error: "invalid_action" }, 400, corsHeaders);
     const sender = await readFirestoreDoc(account, "users", userId);
     if (!sender || sender.fields?.banned?.booleanValue === true || sender.fields?.muted?.booleanValue === true) return json({ error: "message_not_allowed" }, 403, corsHeaders);
@@ -706,6 +824,35 @@ async function handleCompanionAction(request, env) {
     }]);
     return json({ sent: true, messageId }, 200, corsHeaders);
   } catch (error) { console.error("[COMPANION] action failed", error); return json({ error: "action_failed" }, 500, corsHeaders); }
+}
+
+async function handleCompanionPrivateCallHandoff(request, env) {
+  const corsHeaders = getCorsHeaders(request);
+  try {
+    const userId = await verifyFirebaseIdToken(requireBearer(request));
+    const { callKey } = await request.json();
+    if (typeof callKey !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(callKey)) return json({ error: "invalid_call" }, 400, corsHeaders);
+    const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
+    const accessToken = await getAccessToken(account);
+    const response = await fetch(`https://${account.project_id}-default-rtdb.firebaseio.com/calls/${encodeURIComponent(callKey)}.json`, {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    const call = response.ok ? await response.json() : null;
+    if (!call || !["connected", "reconnecting"].includes(call.status) || (call.callerId !== userId && call.calleeId !== userId)) {
+      return json({ error: "call_not_available" }, 404, corsHeaders);
+    }
+    const relay = env.COMPANION_RELAY.get(env.COMPANION_RELAY.idFromName(userId));
+    const delivered = await relay.deliver({
+      type: "private_call_handoff",
+      callKey,
+      role: call.callerId === userId ? "caller" : "callee",
+      partnerId: call.callerId === userId ? call.calleeId : call.callerId
+    });
+    if (delivered.delivered === 0) return json({ error: "companion_offline" }, 409, corsHeaders);
+    return json({ delivered: true }, 200, corsHeaders);
+  } catch {
+    return json({ error: "authorization_required" }, 401, corsHeaders);
+  }
 }
 
 async function handleCompanionRichPresence(request, env) {
@@ -975,6 +1122,84 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
+    if ((url.pathname === "/jinx" || url.pathname === "/jinx-sweep") && request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: getCorsHeaders(request) });
+    }
+    if (url.pathname === "/jinx-sweep" && request.method === "POST") {
+      const headers = getCorsHeaders(request);
+      try {
+        await verifyFirebaseIdToken(requireBearer(request));
+        const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
+        const settings = await readFirestoreDoc(account, "settings", "app");
+        if (settings?.fields?.jinxEnabled?.booleanValue === true) return json({ error: "jinx_enabled" }, 409, headers);
+        const registry = env.PRESENCE.get(env.PRESENCE.idFromName("jinx-registry"));
+        try {
+          const result = await registry.sweepJinxRooms();
+          if (result.failed.length) return json({ error: "room_cleanup_failed", ...result }, 503, headers);
+          await clearUnregisteredJinxMutes(account);
+          return json(result, 200, headers);
+        } finally {
+          registry[Symbol.dispose]?.();
+        }
+      } catch (error) {
+        console.error("[JINX] sweep failed", error);
+        return json({ error: "sweep_failed" }, 500, headers);
+      }
+    }
+    if (url.pathname === "/jinx" && request.method === "POST") {
+      const headers = getCorsHeaders(request);
+      let userId;
+      try {
+        userId = await verifyFirebaseIdToken(requireBearer(request));
+      } catch {
+        return json({ error: "authorization_required" }, 401, headers);
+      }
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ error: "invalid_request" }, 400, headers);
+      }
+      const { channel, messageId } = body || {};
+      if (typeof channel !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(channel) ||
+          typeof messageId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(messageId)) {
+        return json({ error: "invalid_request" }, 400, headers);
+      }
+      try {
+        const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
+        const settings = await readFirestoreDoc(account, "settings", "app");
+        if (settings?.fields?.jinxEnabled?.booleanValue !== true) {
+          const room = env.JINX_ROOM.get(env.JINX_ROOM.idFromName(channel));
+          try {
+            await room.disableJinx();
+          } finally {
+            room[Symbol.dispose]?.();
+          }
+          return json({ skipped: true, reason: "jinx_disabled" }, 200, headers);
+        }
+        if (channel.startsWith("dm_")) {
+          const dm = await readFirestoreDoc(account, "dms", channel);
+          const members = dm?.fields?.participants?.arrayValue?.values || [];
+          if (!members.some((member) => member.stringValue === userId)) {
+            return json({ error: "not_authorized" }, 403, headers);
+          }
+        } else if (!COMPANION_GROUP_CHANNELS.has(channel)) {
+          return json({ error: "not_authorized" }, 403, headers);
+        }
+        const document = await readFirestoreDoc(account, `messages/${channel}/messages`, messageId);
+        const verified = verifyJinxMessage({ document, userId });
+        if (!verified) {
+          return json({ error: "message_not_verified" }, 403, headers);
+        }
+        const room = env.JINX_ROOM.get(env.JINX_ROOM.idFromName(channel));
+        const result = await room.processMessage({ channel, messageId, userId: verified.userId, text: verified.text, timestamp: verified.at });
+        return json(result, 200, headers);
+      } catch (error) {
+        console.error("[JINX] verification failed", error);
+        return json({ error: "verification_failed" }, 500, headers);
+      }
+    }
+
     if (request.method === "OPTIONS" && (url.pathname.startsWith("/companion/") || url.pathname.startsWith("/rich-presence/") || url.pathname.startsWith("/browser-extension/"))) {
       return new Response(null, { status: 204, headers: getCorsHeaders(request) });
     }
@@ -995,6 +1220,9 @@ export default {
     }
     if (request.method === "POST" && url.pathname === "/companion/call-availability") {
       return handleCompanionCallAvailability(request, env);
+    }
+    if (request.method === "POST" && url.pathname === "/companion/private-call-handoff") {
+      return handleCompanionPrivateCallHandoff(request, env);
     }
     if (request.method === "PUT" && url.pathname === "/companion/preferences") return handleCompanionPreferences(request, env);
     if (request.method === "POST" && url.pathname === "/companion/action") return handleCompanionAction(request, env);
@@ -1053,10 +1281,268 @@ export class PairingCode extends DurableObject {
   }
 }
 
+export class JinxRoom extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.operationQueue = Promise.resolve();
+  }
+
+  enqueueOperation(operation) {
+    const result = this.operationQueue.then(operation);
+    // A failed operation must not poison the queue for later requests.
+    this.operationQueue = result.catch(() => {});
+    return result;
+  }
+
+  async setRegistryActive(active) {
+    const channel = await this.ctx.storage.get("channel");
+    if (!channel) throw new Error("Jinx room must have a named ID");
+    const registry = this.env.PRESENCE.get(this.env.PRESENCE.idFromName("jinx-registry"));
+    try {
+      await registry.setJinxRoomActive(channel, active);
+    } finally {
+      registry[Symbol.dispose]?.();
+    }
+    if (active && !(await this.isJinxEnabled())) {
+      await this.disableJinxSerial();
+      throw new Error("Jinx disabled during room registration");
+    }
+  }
+
+  async disableJinx() {
+    return this.enqueueOperation(() => this.disableJinxSerial());
+  }
+
+  async disableJinxSerial() {
+      const targets = (await this.ctx.storage.get("jinxTargets")) || {};
+      const release = await this.ctx.storage.get("everyoneJinxedRelease");
+      const generations = { ...release?.generations };
+      for (const [uid, target] of Object.entries(targets)) {
+        if (target.generation) generations[uid] = target.generation;
+      }
+      for (const [uid, generation] of Object.entries(generations)) {
+        const result = await this.writeJinxStateSerial(uid, false, generation);
+        if (!result.updated && !["generation_changed", "profile_not_found"].includes(result.reason)) {
+          throw new Error(`Jinx cleanup failed: ${result.reason}`);
+        }
+      }
+      await this.ctx.storage.transaction(async (storage) => {
+        await storage.delete(["game", "pending", "jinxTargets", "everyoneJinxedRelease"]);
+        await storage.deleteAlarm();
+      });
+      await this.setRegistryActive(false);
+      return { cleared: true };
+  }
+
+  async isJinxEnabled() {
+    const account = parseServiceAccount(this.env.FIREBASE_SERVICE_ACCOUNT_KEY);
+    const settings = await readFirestoreDoc(account, "settings", "app");
+    return settings?.fields?.jinxEnabled?.booleanValue === true;
+  }
+
+  async loadJinxProfile(uid) {
+    const account = parseServiceAccount(this.env.FIREBASE_SERVICE_ACCOUNT_KEY);
+    const document = await readFirestoreDoc(account, "users", uid);
+    if (!document?.updateTime) return null;
+    return {
+      account,
+      updateTime: document.updateTime,
+      jinxMuted: document.fields?.jinxMuted?.booleanValue === true,
+      generation: document.fields?.jinxGeneration?.stringValue || "",
+      username: document.fields?.username?.stringValue || "",
+      displayName: document.fields?.displayName?.stringValue || ""
+    };
+  }
+
+  async writeJinxState(uid, muted, expectedGeneration = null) {
+    return this.enqueueOperation(() => this.writeJinxStateSerial(uid, muted, expectedGeneration));
+  }
+
+  async writeJinxStateSerial(uid, muted, expectedGeneration = null) {
+    if (!muted && (typeof expectedGeneration !== "string" || !expectedGeneration)) {
+      return { updated: false, reason: "generation_required" };
+    }
+    const profile = await this.loadJinxProfile(uid);
+    if (!profile) return { updated: false, reason: "profile_not_found" };
+    if (expectedGeneration !== null && profile.generation !== expectedGeneration) {
+      return { updated: false, reason: "generation_changed" };
+    }
+    const generation = muted ? crypto.randomUUID() : profile.generation;
+    if (muted && !(await this.isJinxEnabled())) {
+      return { updated: false, reason: "jinx_disabled" };
+    }
+    await commitFirestoreWrites(profile.account, [
+      buildGenerationCheckedJinxWrite(profile.account, uid, muted, generation, profile.updateTime)
+    ]);
+    return { updated: true, generation };
+  }
+
+  async getPresenceSnapshot() {
+    const presence = this.env.PRESENCE.get(this.env.PRESENCE.idFromName("global-presence"));
+    try {
+      return await presence.getJinxPresenceSnapshot();
+    } finally {
+      presence[Symbol.dispose]?.();
+    }
+  }
+
+  async processMessage(message) {
+    return this.enqueueOperation(() => this.processMessageSerial(message));
+  }
+
+  async processMessageSerial({ channel, messageId, userId, text, timestamp }) {
+    if (channel) {
+      const existingChannel = await this.ctx.storage.get("channel");
+      if (existingChannel && existingChannel !== channel) throw new Error("Jinx room channel mismatch");
+      if (!existingChannel) await this.ctx.storage.put("channel", channel);
+    }
+    const now = Number.isFinite(timestamp) ? timestamp : Date.now();
+    if (await this.ctx.storage.get(`processed:${messageId}`)) return { processed: false, replay: true };
+    const targetsById = (await this.ctx.storage.get("jinxTargets")) || {};
+    const targetIds = Object.keys(targetsById);
+    if (targetIds.length) {
+      const sender = await this.loadJinxProfile(userId);
+      if (!sender) throw new Error("Jinx sender profile unavailable");
+      const profiles = await Promise.all(targetIds.map((uid) => this.loadJinxProfile(uid)));
+      const targets = [];
+      for (let i = 0; i < targetIds.length; i++) {
+        const uid = targetIds[i];
+        const profile = profiles[i];
+        if (!profile) throw new Error("Jinx target profile unavailable");
+        if (!profile.jinxMuted || profile.generation !== targetsById[uid].generation) {
+          delete targetsById[uid];
+          continue;
+        }
+        targets.push({ userId: uid, name: profile.username || profile.displayName });
+      }
+      const counts = Object.fromEntries(Object.entries(targetsById).map(([uid, target]) => [uid, target.mentions || 0]));
+      const updated = countJinxMentions({ text, senderJinxMuted: sender.jinxMuted, targets, counts });
+      for (const { userId: uid } of targets) {
+        targetsById[uid].mentions = updated[uid] || 0;
+        if (targetsById[uid].mentions >= 3) {
+          const result = await this.writeJinxStateSerial(uid, false, targetsById[uid].generation);
+          if (result.updated || result.reason === "generation_changed") delete targetsById[uid];
+          else throw new Error(`Jinx unmute failed: ${result.reason}`);
+        }
+      }
+      await this.ctx.storage.put("jinxTargets", targetsById);
+      if (!Object.keys(targetsById).length &&
+          !(await this.ctx.storage.get("everyoneJinxedRelease")) &&
+          !((await this.ctx.storage.get("pending")) || []).length) {
+        await this.setRegistryActive(false);
+      }
+    }
+    return this.ctx.storage.transaction(async (storage) => {
+      if (await storage.get(`processed:${messageId}`)) return { processed: false, replay: true };
+      const current = await storage.get("game");
+      const { state, completed } = advanceJinx(current, { userId, text, now });
+      const pending = (await storage.get("pending")) || [];
+      for (const match of completed) {
+        pending.push(...resolveJinx(match).map((uid) => ({ uid, generation: crypto.randomUUID() })));
+      }
+      await storage.put("game", state);
+      await storage.put("pending", pending);
+      await storage.put(`processed:${messageId}`, true);
+      const due = state.matches.map((match) => match.deadline + 1);
+      if (pending.length) due.push(now);
+      if (due.length) await storage.setAlarm(Math.min(...due));
+      const release = await storage.get("everyoneJinxedRelease");
+      return { processed: true, ...(release ? { banner: "Everyone jinxed. Unjinxed in 30 seconds." } : {}) };
+    });
+  }
+
+  async alarm() {
+    return this.enqueueOperation(() => this.runAlarmSerial());
+  }
+
+  async runAlarmSerial() {
+    if (!(await this.isJinxEnabled())) {
+      await this.disableJinxSerial();
+      return;
+    }
+    const now = Date.now();
+    const { state, pending } = await this.ctx.storage.transaction(async (storage) => {
+      const { state, completed } = advanceJinx(await storage.get("game"), { userId: "", text: "", now });
+      const pending = (await storage.get("pending") || []).map((entry) =>
+        typeof entry === "string" ? { uid: entry, generation: crypto.randomUUID() } : entry
+      );
+      for (const match of completed) {
+        pending.push(...resolveJinx(match).map((uid) => ({ uid, generation: crypto.randomUUID() })));
+      }
+      await storage.put("game", state);
+      await storage.put("pending", pending);
+      return { state, pending };
+    });
+    if (pending.length) {
+      await this.setRegistryActive(true);
+      for (const uid of new Set(pending.map((entry) => entry.uid))) {
+        const result = await this.writeJinxStateSerial(uid, true);
+        if (!result.updated) throw new Error(`Jinx mute write failed: ${result.reason}`);
+        const targets = (await this.ctx.storage.get("jinxTargets")) || {};
+        targets[uid] = { generation: result.generation, mentions: 0 };
+        await this.ctx.storage.put("jinxTargets", targets);
+      }
+      await this.ctx.storage.transaction(async (storage) => {
+        const remaining = (await storage.get("pending")) || [];
+        const unwritten = remainingJinxWrites(remaining, pending);
+        await storage.put("pending", unwritten);
+        if (unwritten.length) await storage.setAlarm(Date.now() + 1);
+      });
+    }
+    const release = await this.ctx.storage.get("everyoneJinxedRelease");
+    if (release && release.deadline <= now) {
+      for (const [uid, generation] of Object.entries(release.generations)) {
+        const result = await this.writeJinxStateSerial(uid, false, generation);
+        if (!result.updated && result.reason !== "generation_changed") throw new Error(`Jinx release failed: ${result.reason}`);
+      }
+      await this.ctx.storage.delete("everyoneJinxedRelease");
+      const targets = (await this.ctx.storage.get("jinxTargets")) || {};
+      for (const [uid, generation] of Object.entries(release.generations)) {
+        if (targets[uid]?.generation === generation) delete targets[uid];
+      }
+      await this.ctx.storage.put("jinxTargets", targets);
+      if (!Object.keys(targets).length && !((await this.ctx.storage.get("pending")) || []).length) {
+        await this.setRegistryActive(false);
+      }
+    } else if (!release && pending.length) {
+      const { onlineUsers, afkUsers } = await this.getPresenceSnapshot();
+      const eligible = onlineUsers.filter((uid) => !afkUsers.includes(uid));
+      const profiles = await Promise.all(eligible.map((uid) => this.loadJinxProfile(uid)));
+      if (eligible.length && profiles.every((profile) => profile?.jinxMuted && profile.generation)) {
+        await this.setRegistryActive(true);
+        const deadline = Date.now() + 30_000;
+        const generations = Object.fromEntries(eligible.map((uid, index) => [uid, profiles[index].generation]));
+        await this.ctx.storage.put("everyoneJinxedRelease", { deadline, generations });
+        const existing = await this.ctx.storage.getAlarm();
+        if (!existing || deadline < existing) await this.ctx.storage.setAlarm(deadline);
+        const channel = await this.ctx.storage.get("channel");
+        if (channel) {
+          let recipients = null;
+          if (channel.startsWith("dm_")) {
+            const account = parseServiceAccount(this.env.FIREBASE_SERVICE_ACCOUNT_KEY);
+            const dm = await readFirestoreDoc(account, "dms", channel);
+            recipients = (dm?.fields?.participants?.arrayValue?.values || []).map((entry) => entry.stringValue).filter(Boolean);
+          }
+          const presence = this.env.PRESENCE.get(this.env.PRESENCE.idFromName("global-presence"));
+          try {
+            await presence.broadcastJinxBanner({ channel, deadline, recipients });
+          } finally {
+            presence[Symbol.dispose]?.();
+          }
+        }
+      }
+    }
+    if (state.matches.length) {
+      const next = Math.min(...state.matches.map((match) => match.deadline + 1));
+      const existing = await this.ctx.storage.getAlarm();
+      if (!existing || next < existing) await this.ctx.storage.setAlarm(next);
+    }
+  }
+}
+
 export class CompanionRelay extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.sessions = new Map();
   }
 
   async provision(device) {
@@ -1084,15 +1570,14 @@ export class CompanionRelay extends DurableObject {
     const devices = (await this.ctx.storage.get("devices")) || {};
     delete devices[deviceId];
     await this.ctx.storage.put("devices", devices);
-    for (const [socket, session] of this.sessions) {
-      if (session.deviceId === deviceId) socket.close(1008, "Device revoked");
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket.deserializeAttachment()?.deviceId === deviceId) socket.close(1008, "Device revoked");
     }
   }
 
   async revokeAll() {
     await this.ctx.storage.put("devices", {});
-    for (const [socket] of this.sessions) socket.close(1008, "Devices revoked");
-    this.sessions.clear();
+    for (const socket of this.ctx.getWebSockets()) socket.close(1008, "Devices revoked");
   }
 
   async listDevices() {
@@ -1108,25 +1593,23 @@ export class CompanionRelay extends DurableObject {
   async deliver(event) {
     const payload = JSON.stringify(event);
     let delivered = 0;
-    for (const [socket] of this.sessions) {
+    for (const socket of this.ctx.getWebSockets()) {
       try {
         socket.send(payload);
         delivered += 1;
-      } catch {
-        this.sessions.delete(socket);
-      }
+      } catch {}
     }
     return { delivered };
   }
 
   async hasConnectedDevice() {
-    return this.sessions.size > 0;
+    return this.ctx.getWebSockets().some((socket) => socket.deserializeAttachment()?.deviceId);
   }
 
   async setPreferences(preferences) {
     await this.ctx.storage.put("preferences", preferences);
     const payload = JSON.stringify({ type: "preferences", preferences });
-    for (const [socket] of this.sessions) { try { socket.send(payload); } catch { this.sessions.delete(socket); } }
+    for (const socket of this.ctx.getWebSockets()) { try { socket.send(payload); } catch {} }
   }
 
   async getServerAddressPrivacy() {
@@ -1146,33 +1629,39 @@ export class CompanionRelay extends DurableObject {
   async fetch(request) {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    server.accept();
-    let authenticated = false;
-    const timer = setTimeout(() => { if (!authenticated) server.close(1008, "Authentication timeout"); }, 15_000);
-    server.addEventListener("message", async (event) => {
-      if (authenticated) return;
-      try {
-        const { type, deviceId, token } = JSON.parse(event.data);
-        if (type !== "auth" || typeof deviceId !== "string" || typeof token !== "string") throw new Error("Invalid auth");
-        const devices = (await this.ctx.storage.get("devices")) || {};
-        const device = devices[deviceId];
-        if (!device || device.expiresAt < Date.now() || !safeEqual(device.tokenHash, await sha256Hex(token))) throw new Error("Invalid device token");
-        authenticated = true;
-        device.lastConnectedAt = Date.now();
-        devices[deviceId] = device;
-        await this.ctx.storage.put("devices", devices);
-        clearTimeout(timer);
-        this.sessions.set(server, { deviceId });
-        const preferences = await this.ctx.storage.get("preferences");
-        if (preferences) server.send(JSON.stringify({ type: "preferences", preferences }));
-        server.send(JSON.stringify({ type: "ready" }));
-      } catch {
-        server.close(1008, "Authentication failed");
-      }
-    });
-    server.addEventListener("close", () => this.sessions.delete(server));
-    server.addEventListener("error", () => this.sessions.delete(server));
+    // Hibernatable sockets avoid keeping this Durable Object resident while
+    // paired companions are idle. Device identity is persisted as the socket
+    // attachment and is therefore available after a hibernation wake-up.
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ openedAt: Date.now() });
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(socket, message) {
+    try {
+      const event = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message));
+      const session = socket.deserializeAttachment();
+      if (session?.deviceId) return;
+      const { type, deviceId, token } = event;
+      if (type !== "auth" || typeof deviceId !== "string" || typeof token !== "string") throw new Error("Invalid auth");
+      const devices = (await this.ctx.storage.get("devices")) || {};
+      const device = devices[deviceId];
+      if (!device || device.expiresAt < Date.now() || !safeEqual(device.tokenHash, await sha256Hex(token))) throw new Error("Invalid device token");
+      device.lastConnectedAt = Date.now();
+      devices[deviceId] = device;
+      await this.ctx.storage.put("devices", devices);
+      socket.serializeAttachment({ deviceId, openedAt: session?.openedAt || Date.now() });
+      const preferences = await this.ctx.storage.get("preferences");
+      if (preferences) socket.send(JSON.stringify({ type: "preferences", preferences }));
+      socket.send(JSON.stringify({ type: "ready" }));
+    } catch {
+      socket.close(1008, "Authentication failed");
+    }
+  }
+
+  webSocketClose(socket, code, reason) {
+    if (code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code)) socket.close(code, reason);
+    else socket.close();
   }
 }
 
@@ -1251,6 +1740,44 @@ export class PresenceServer extends DurableObject {
     return this.getSessions().some(({ session }) => session.userId === userId);
   }
 
+  async getJinxPresenceSnapshot() {
+    const onlineUsers = [...new Set(this.getSessions().map(({ session }) => session.userId))];
+    const afk = await this.activeAfk();
+    return { onlineUsers, afkUsers: Object.keys(afk) };
+  }
+
+  async setJinxRoomActive(channel, active) {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(channel)) throw new Error("Invalid registry request");
+    if (active) await this.ctx.storage.put(`room:${channel}`, true);
+    else await this.ctx.storage.delete(`room:${channel}`);
+  }
+
+  async sweepJinxRooms() {
+    const rooms = await this.ctx.storage.list({ prefix: "room:" });
+    const failed = [];
+    for (const key of rooms.keys()) {
+      const channel = key.slice(5);
+      const room = this.env.JINX_ROOM.get(this.env.JINX_ROOM.idFromName(channel));
+      try {
+        await room.disableJinx();
+      } catch (error) {
+        console.error("[JINX] room cleanup failed", channel, error);
+        failed.push(channel);
+      } finally {
+        room[Symbol.dispose]?.();
+      }
+    }
+    return { swept: rooms.size - failed.length, failed };
+  }
+
+  broadcastJinxBanner({ channel, deadline, recipients }) {
+    const payload = JSON.stringify({ type: "jinx_banner", channel, deadline, text: "Everyone jinxed. Unjinxed in 30 seconds." });
+    for (const { webSocket, session } of this.getSessions()) {
+      if (recipients && !recipients.includes(session.userId)) continue;
+      try { webSocket.send(payload); } catch {}
+    }
+  }
+
   async recordMessage({ rateLimit, rateWindowMs, text, duplicateLimit, duplicateWindowMs }) {
     const now = Date.now();
     const entries = (await this.ctx.storage.get("messages") || [])
@@ -1309,7 +1836,7 @@ export class PresenceServer extends DurableObject {
       await this.cancelPendingOffline(userId);
       this.broadcast({ type: "presence", userId, status: "online" });
       const onlineUsers = Array.from(new Set(this.getSessions().map(({ session: active }) => active.userId)));
-      webSocket.send(JSON.stringify({ type: "sync", onlineUsers, richPresence: await this.activeRichPresence() }));
+      webSocket.send(JSON.stringify({ onlineUsers, richPresence: await this.activeRichPresence(), afk: await this.activeAfk(), type: "sync" }));
     } catch {
       try { webSocket.close(1008, "Authentication failed"); } catch {}
     }

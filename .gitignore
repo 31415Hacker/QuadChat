@@ -14,3 +14,4 @@ firebase-debug.log
 firestore-debug.log
 database-debug.log
 FreeCAD.AppImage
+quadchat-background-service/target/

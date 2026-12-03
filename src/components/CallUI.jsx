@@ -8,8 +8,8 @@ function NoiseModeButton({ noiseMode, onCycleNoiseMode }) {
       className={`call-action-btn noise-mode-button${noiseMode !== "off" ? " call-action-btn--active" : ""}`}
       type="button"
       onClick={onCycleNoiseMode}
-      title={`Noise suppression: ${label}`}
-      aria-label={`Noise suppression: ${label}. Click to change.`}
+      title={`Voice filter: ${label}`}
+      aria-label={`Voice filter: ${label}. Click to change.`}
     >
       <Waves size={16} />
       <span>{label}</span>

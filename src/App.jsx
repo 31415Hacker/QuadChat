@@ -237,6 +237,7 @@ export default function App() {
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [appSettings, setAppSettings] = useState({
     signupEnabled: true,
+    jinxEnabled: false,
     spamMessageLimit: 3,
     spamWindowSeconds: 1,
     spamMuteLevelResetHours: 1,
@@ -274,6 +275,8 @@ export default function App() {
   const [areUserSettingsReady, setAreUserSettingsReady] = useState(false);
   const cloudPreferencesRef = useRef("");
   const [statusModalOpen, setStatusModalOpen] = useState(false);
+  const [hasAdminClaim, setHasAdminClaim] = useState(false);
+  const [jinxBanner, setJinxBanner] = useState(null);
   const [statusCalendarOpen, setStatusCalendarOpen] = useState(false);
   const [callsView, setCallsView] = useState(false);
   const [editStatus, setEditStatus] = useState({ mode: "active", text: "" });
@@ -366,12 +369,14 @@ export default function App() {
   const [channelReloadKey, setChannelReloadKey] = useState(0);
 
   const currentProfile = sessionUserId ? profiles[sessionUserId] : null;
+  const isJinxMuted = currentProfile?.jinxMuted === true;
   const isCurrentUserDeveloper =
     currentProfile?.isDeveloper || isDeveloperEmail(user?.email || "");
   const isCurrentUserAdmin =
     currentProfile?.isAdmin ||
     isCurrentUserDeveloper ||
     isAdminEmail(user?.email || "");
+  const canToggleJinx = currentProfile?.isAdmin === true || hasAdminClaim;
   const hasGoogleProvider = user?.providerData?.some(
     (provider) => provider.providerId === "google.com"
   );
@@ -426,7 +431,7 @@ export default function App() {
     }
   };
 
-  const [onlineUsers, , presenceReady, richPresence, afkUsers] = usePresence(user);
+  const [onlineUsers, , presenceReady, richPresence, afkUsers, jinxNotice] = usePresence(user);
   const profileIdsKey = useMemo(() => Object.keys(profiles).sort().join("|"), [profiles]);
 
   const processedCompanionCommandIdsRef = useRef(new Set());
@@ -1129,6 +1134,15 @@ export default function App() {
   }, [callSoundType, callSoundCustomUrl, ringtoneVolume]);
 
   useEffect(() => {
+    let cancelled = false;
+    setHasAdminClaim(false);
+    if (user) user.getIdTokenResult().then((result) => {
+      if (!cancelled) setHasAdminClaim(result.claims.admin === true);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [user]);
+
+  useEffect(() => {
     const root = document.documentElement;
     if (isDarkTheme) {
       root.removeAttribute("data-theme");
@@ -1160,6 +1174,7 @@ export default function App() {
           signupEnabled: snapshot.exists()
             ? snapshot.data().signupEnabled !== false
             : true,
+          jinxEnabled: snapshot.data()?.jinxEnabled === true,
           spamMessageLimit: Math.max(
             1,
             Math.min(100, Number(snapshot.data()?.spamMessageLimit ?? snapshot.data()?.spamMessagesPerSecond) || 3)
@@ -1359,6 +1374,16 @@ export default function App() {
 
     return unsubscribe;
   }, [sessionUserId]);
+
+  useEffect(() => {
+    if (jinxNotice?.expiresAt > Date.now()) setJinxBanner(jinxNotice);
+  }, [jinxNotice]);
+
+  useEffect(() => {
+    if (!jinxBanner) return undefined;
+    const timer = setTimeout(() => setJinxBanner(null), Math.max(0, jinxBanner.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [jinxBanner]);
 
   useEffect(() => {
     if (!user || !sessionUserId) return;
@@ -2597,6 +2622,29 @@ export default function App() {
     }
   }
 
+  async function toggleJinx() {
+    if (!canToggleJinx) return;
+    setSettingsMessage("");
+    try {
+      await setDoc(appSettingsRef, {
+        jinxEnabled: !appSettings.jinxEnabled,
+        updatedAt: serverTimestamp(),
+        updatedBy: sessionUserId
+      }, { merge: true });
+      if (appSettings.jinxEnabled) {
+        const response = await fetch(richPresenceApiUrl("/jinx-sweep"), {
+          method: "POST",
+          headers: { Authorization: `Bearer ${await user.getIdToken()}` }
+        });
+        if (!response.ok) throw new Error("Jinx was disabled, but room cleanup failed. Please retry cleanup.");
+        const result = await response.json();
+        if (result.failed?.length) throw new Error("Jinx was disabled, but some rooms could not be cleaned up.");
+      }
+    } catch (firebaseError) {
+      setSettingsMessage(firebaseError.message);
+    }
+  }
+
   async function setSpamMessageLimit(value) {
     if (!isCurrentUserAdmin) return;
 
@@ -3699,9 +3747,32 @@ export default function App() {
     }
   }
 
+  async function notifyJinxMessage(channel, messageId) {
+    if (!user || !import.meta.env.VITE_PRESENCE_WORKER_URL || import.meta.env.VITE_USE_FIREBASE_EMULATORS === "true") return;
+    try {
+      const response = await fetch(richPresenceApiUrl("/jinx"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` },
+        // The Worker reads the sender and text from the committed Firestore document.
+        body: JSON.stringify({ channel, messageId })
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const result = await response.json();
+      if (result.banner === "Everyone jinxed. Unjinxed in 30 seconds.") {
+        setJinxBanner({ channel, expiresAt: Date.now() + 30_000 });
+      }
+    } catch (error) {
+      console.warn("[JINX] Could not process message:", error);
+    }
+  }
+
   async function sendMessage(event) {
     event.preventDefault();
 
+    if (isJinxMuted) {
+      setError("You're jinxed! Someone else must mention your @username three times to unjinx you.");
+      return;
+    }
     if (isRecording || isRecordingPaused) {
       stopRecording(true);
       return;
@@ -3834,6 +3905,7 @@ export default function App() {
           ...(attachmentCount > 0 ? { attachments: uploadedAttachments } : {}),
           userId: sessionUserId
         });
+        if (messageText) void notifyJinxMessage(activeChannel, messageId);
         if (isDmChannelId(activeChannel)) {
           const targetUserId = dmPartnerId(activeChannel, sessionUserId);
           notifyPairedMessageDevices(user, activeChannel, messageId, [targetUserId]);
@@ -4199,6 +4271,16 @@ export default function App() {
                 <span>{muteLabel}</span>
               </div>
             ) : null}
+            {isJinxMuted ? (
+              <div className="warning-banner" role="status">
+                <span>You're jinxed! Someone else must mention your @username three times to unjinx you.</span>
+              </div>
+            ) : null}
+            {jinxBanner?.channel === activeChannel ? (
+              <div className="warning-banner" role="status">
+                <span>Everyone jinxed. Unjinxed in 30 seconds.</span>
+              </div>
+            ) : null}
             {warningLabel ? (
               <div className="warning-banner" role="alert">
                 <AlertTriangle size={16} className="banner-icon" />
@@ -4431,7 +4513,7 @@ export default function App() {
               handleComposerPaste={handleComposerPaste}
               onSubmit={sendMessage}
               supportsRecording={supportsRecording}
-              canPostInActiveChannel={canPostInActiveChannel}
+              canPostInActiveChannel={canPostInActiveChannel && !isJinxMuted}
               isDmChannel={isDmChannelId(activeChannel)}
               dmPartnerName={dmPartnerName}
               activeName={activeName}
@@ -4519,6 +4601,8 @@ export default function App() {
            setRingtoneVolume={setRingtoneVolume}
            appSettings={appSettings}
            toggleSignup={toggleSignup}
+           toggleJinx={toggleJinx}
+           canToggleJinx={canToggleJinx}
             setSpamMessageLimit={setSpamMessageLimit}
              setSpamWindowSeconds={setSpamWindowSeconds}
              setSpamMuteLevelResetHours={setSpamMuteLevelResetHours}

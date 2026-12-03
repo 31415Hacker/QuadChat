@@ -473,6 +473,7 @@ export default function Composer({
           <div className="composer-input-wrap">
             <textarea
               ref={composerInputRef}
+              disabled={currentProfile?.jinxMuted === true}
               rows={1}
               value={message}
               onChange={handleChange}

@@ -4,24 +4,25 @@ import rnnoiseWasmUrl from "@sapphi-red/web-noise-suppressor/rnnoise.wasm?url";
 import rnnoiseSimdWasmUrl from "@sapphi-red/web-noise-suppressor/rnnoise_simd.wasm?url";
 
 export const NOISE_MODE_KEY = "quadchat-noise-mode";
-export const NOISE_MODES = ["off", "browser", "ai", "deepfilter"];
-export const DEFAULT_NOISE_MODE = "browser";
+export const NOISE_MODES = ["off", "default", "voice-isolation"];
+export const DEFAULT_NOISE_MODE = "default";
 
 export const NOISE_MODE_LABELS = {
   off: "Off",
-  browser: "Standard",
-  ai: "AI (RNNoise)",
-  deepfilter: "AI (DeepFilterNet)"
+  default: "Default",
+  "voice-isolation": "Voice isolation"
 };
 
 export const NOISE_MODE_HINTS = {
   off: "Play other callers' audio without extra filtering.",
-  browser: "Use lightweight RNNoise cleanup on other callers' audio.",
-  ai: "Use RNNoise neural cleanup on other callers' audio. Best in noisy calls, uses more battery.",
-  deepfilter: "Use DeepFilterNet for stronger cleanup of other callers' audio. Downloads an approximately 11 MB model the first time and uses more CPU."
+  default: "Reduces low rumble and high-frequency hiss while keeping the call natural.",
+  "voice-isolation": "Uses stronger voice-focused cleanup to reduce nearby conversations and other background sound."
 };
 
 export function normalizeNoiseMode(mode) {
+  // Keep existing saved choices useful after the simplified settings update.
+  if (mode === "browser") return "default";
+  if (mode === "ai" || mode === "deepfilter") return "voice-isolation";
   return NOISE_MODES.includes(mode) ? mode : DEFAULT_NOISE_MODE;
 }
 
@@ -246,44 +247,56 @@ export function createNoiseController({
 }
 
 /**
- * Creates a noise-filtering pipeline for received call audio. Unlike the
- * microphone controller, it never owns or stops the incoming remote stream.
+ * Creates a native voice-band cleanup pipeline for received call audio.
+ * Neural denoisers are reliable for microphone capture, but some browsers
+ * produce a silent graph when they are fed a remote WebRTC stream. Native
+ * filters avoid that failure while still removing rumble and high-frequency
+ * hiss from what the listener hears.
  */
 export async function createRemoteNoiseController({ inputStream, mode = "ai", onOutputStream }) {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) throw new Error("AudioContext is unavailable");
   const ctx = new AudioCtx({ sampleRate: 48000 });
   let source;
-  let node;
+  let highPass;
+  let lowPass;
+  let compressor;
   let dest;
   try {
     source = ctx.createMediaStreamSource(inputStream);
-    if (mode === "deepfilter") {
-      const { createDeepFilterNetAudioWorklet } = await import("@workadventure/noise-suppression/deepfilternet");
-      const deepFilter = await createDeepFilterNetAudioWorklet(ctx);
-      await deepFilter.ready;
-      node = deepFilter.node;
-      // Keep disposal alongside the node so the returned controller can clean it up.
-      node.__quadchatDispose = deepFilter.dispose;
-    } else {
-      const wasmBinary = await loadRnnoiseBinary();
-      await ctx.audioWorklet.addModule(rnnoiseWorkletUrl);
-      node = new RnnoiseWorkletNode(ctx, { maxChannels: 2, wasmBinary });
-    }
+    const strength = {
+      default: { highPass: 80, lowPass: 11000, ratio: 2 },
+      "voice-isolation": { highPass: 170, lowPass: 6500, ratio: 7 }
+    }[mode] || { highPass: 80, lowPass: 11000, ratio: 2 };
+    highPass = ctx.createBiquadFilter();
+    highPass.type = "highpass";
+    highPass.frequency.value = strength.highPass;
+    highPass.Q.value = 0.7;
+    lowPass = ctx.createBiquadFilter();
+    lowPass.type = "lowpass";
+    lowPass.frequency.value = strength.lowPass;
+    lowPass.Q.value = 0.7;
+    compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -28;
+    compressor.knee.value = 18;
+    compressor.ratio.value = strength.ratio;
+    compressor.attack.value = 0.005;
+    compressor.release.value = 0.18;
     dest = ctx.createMediaStreamDestination();
-    source.connect(node);
-    node.connect(dest);
-    // A MediaStreamDestination alone is not considered an audible output by
-    // every browser. Keep the processed graph connected to the speaker too;
-    // the caller mutes its replacement <audio> element to prevent duplication.
-    node.connect(ctx.destination);
+    source.connect(highPass);
+    highPass.connect(lowPass);
+    lowPass.connect(compressor);
+    compressor.connect(dest);
+    // Keep the filtered graph directly connected to speakers; the caller
+    // mutes its replacement audio element to prevent duplicate playback.
+    compressor.connect(ctx.destination);
     if (ctx.state === "suspended") await ctx.resume();
     onOutputStream(dest.stream);
   } catch (error) {
     try { source?.disconnect(); } catch (_) { /* already detached */ }
-    try { node?.disconnect(); } catch (_) { /* already detached */ }
-    try { node?.destroy?.(); } catch (_) { /* already destroyed */ }
-    try { node?.__quadchatDispose?.(); } catch (_) { /* already disposed */ }
+    for (const node of [highPass, lowPass, compressor]) {
+      try { node?.disconnect(); } catch (_) { /* already detached */ }
+    }
     await ctx.close().catch(() => {});
     throw error;
   }
@@ -291,9 +304,9 @@ export async function createRemoteNoiseController({ inputStream, mode = "ai", on
   return {
     destroy() {
       try { source.disconnect(); } catch (_) { /* already detached */ }
-      try { node.disconnect(); } catch (_) { /* already detached */ }
-      try { node.destroy?.(); } catch (_) { /* already destroyed */ }
-      try { node.__quadchatDispose?.(); } catch (_) { /* already disposed */ }
+      for (const node of [highPass, lowPass, compressor]) {
+        try { node.disconnect(); } catch (_) { /* already detached */ }
+      }
       dest.stream.getTracks().forEach((track) => track.stop());
       ctx.close().catch(() => {});
     }

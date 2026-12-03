@@ -5,6 +5,7 @@ export function usePresence(user) {
   const [presenceReady, setPresenceReady] = useState(false);
   const [richPresence, setRichPresence] = useState({});
   const [afkUsers, setAfkUsers] = useState(new Set());
+  const [jinxNotice, setJinxNotice] = useState(null);
 
   useEffect(() => {
     if (!user) {
@@ -12,6 +13,7 @@ export function usePresence(user) {
       setPresenceReady(false);
       setRichPresence({});
       setAfkUsers(new Set());
+      setJinxNotice(null);
       return;
     }
 
@@ -105,6 +107,8 @@ export function usePresence(user) {
               else delete next[data.userId];
               return next;
             });
+          } else if (data.type === "jinx_banner" && authenticated && typeof data.channel === "string" && Number.isFinite(data.deadline)) {
+            setJinxNotice({ channel: data.channel, expiresAt: data.deadline });
           } else if (data.type === "afk" && authenticated && typeof data.userId === "string") {
             setAfkUsers((current) => {
               const next = new Set(current);
@@ -147,5 +151,5 @@ export function usePresence(user) {
     };
   }, [user]);
 
-  return [onlineUsers, setOnlineUsers, presenceReady, richPresence, afkUsers];
+  return [onlineUsers, setOnlineUsers, presenceReady, richPresence, afkUsers, jinxNotice];
 }

@@ -195,6 +195,8 @@ export default function SettingsPage({
   setRingtoneVolume,
   appSettings,
   toggleSignup,
+  toggleJinx,
+  canToggleJinx,
   setSpamMessageLimit,
   setSpamWindowSeconds,
   setSpamMuteLevelResetHours,
@@ -1065,6 +1067,16 @@ export default function SettingsPage({
                     <span>Allow sign up</span>
                   </label>
                 </section>
+                {canToggleJinx ? <section className="settings-section-box">
+                  <div>
+                    <h3>Jinx mini-game</h3>
+                    <p>Enable automatic Jinx matching in chat.</p>
+                  </div>
+                  <label className="toggle-row">
+                    <input checked={appSettings.jinxEnabled} onChange={toggleJinx} type="checkbox" />
+                    <span>Enable Jinx</span>
+                  </label>
+                </section> : null}
                 <section className="settings-section-box settings-section-box--compact">
                   <div>
                     <h3>Spam protection</h3>

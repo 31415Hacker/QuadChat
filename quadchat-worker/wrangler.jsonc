@@ -1,6 +1,6 @@
 /**
- * For more details on how to configure Wrangler, refer to:
- * https://developers.cloudflare.com/workers/wrangler/configuration/
+- For more details on how to configure Wrangler, refer to:
+- https://developers.cloudflare.com/workers/wrangler/configuration/
  */
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
@@ -27,6 +27,10 @@
 			{
 				"name": "COMPANION_RELAY",
 				"class_name": "CompanionRelay"
+			},
+			{
+				"name": "JINX_ROOM",
+				"class_name": "JinxRoom"
 			}
 		]
 	},
@@ -40,6 +44,10 @@
 			"storage": "sqlite"
 		},
 		"CompanionRelay": {
+			"type": "durable-object",
+			"storage": "sqlite"
+		},
+		"JinxRoom": {
 			"type": "durable-object",
 			"storage": "sqlite"
 		}

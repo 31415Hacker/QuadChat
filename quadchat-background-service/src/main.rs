@@ -448,6 +448,31 @@ struct RelayEvent {
     text: Option<String>,
     channel: Option<String>,
     preferences: Option<SoundPreferences>,
+    role: Option<String>,
+    #[serde(rename = "partnerId")]
+    partner_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PrivateCallSessionDescription {
+    #[serde(rename = "type")]
+    description_type: String,
+    sdp: String,
+}
+
+#[derive(Deserialize)]
+struct PrivateCallNode {
+    #[serde(rename = "callerId")]
+    caller_id: String,
+    #[serde(rename = "calleeId")]
+    callee_id: String,
+    status: String,
+    offer: Option<PrivateCallSessionDescription>,
+}
+
+#[derive(Deserialize)]
+struct PrivateCallFetchResponse {
+    call: PrivateCallNode,
 }
 
 #[derive(Deserialize)]
@@ -532,6 +557,72 @@ fn show_relay_notification(event: &mut RelayEvent, sound_player: &mut SoundPlaye
             println!("[COMPANION] Incoming call alert for {call_key}");
         }
     }
+}
+
+// Local prototype for the native-call control plane. The Worker authorizes
+// this request with the paired-device secret and only returns a call where the
+// device owner is a participant. Media is intentionally not started here yet:
+// this lets us validate the paired credential, handoff event, and browser SDP
+// exchange independently before adding a native WebRTC/audio engine.
+fn fetch_private_call_for_companion(
+    credential: &credentials::DeviceCredential,
+    call_key: &str,
+) -> Result<PrivateCallNode, String> {
+    if call_key.is_empty() || call_key.len() > 256 || !call_key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+        return Err("Invalid private call ID".to_owned());
+    }
+    let response = reqwest::blocking::Client::new()
+        .post(format!("{}/companion/action", credential.worker_url.trim_end_matches('/')))
+        .json(&serde_json::json!({
+            "userId": credential.subject,
+            "deviceId": credential.device_id,
+            "token": credential.access_token,
+            "action": "private_call_get",
+            "channel": call_key
+        }))
+        .send()
+        .map_err(|error| format!("Could not fetch private call: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("Private call handoff was rejected ({})", response.status()));
+    }
+    response
+        .json::<PrivateCallFetchResponse>()
+        .map(|response| response.call)
+        .map_err(|error| format!("Could not read private call handoff: {error}"))
+}
+
+fn start_private_call_handoff(
+    credential: credentials::DeviceCredential,
+    call_key: String,
+    requested_role: Option<String>,
+    partner_id: Option<String>,
+) {
+    thread::spawn(move || match fetch_private_call_for_companion(&credential, &call_key) {
+        Ok(call) => {
+            let role = if call.caller_id == credential.subject {
+                "caller"
+            } else if call.callee_id == credential.subject {
+                "callee"
+            } else {
+                eprintln!("[COMPANION CALL] Worker returned a call not owned by this paired account.");
+                return;
+            };
+            if requested_role.as_deref().is_some_and(|requested| requested != role) {
+                eprintln!("[COMPANION CALL] Rejected handoff with a mismatched role.");
+                return;
+            }
+            if !matches!(call.status.as_str(), "calling" | "connected" | "reconnecting") {
+                eprintln!("[COMPANION CALL] Call {call_key} is no longer active.");
+                return;
+            }
+            let offer = call.offer.as_ref().map(|offer| format!("{} SDP ({} bytes)", offer.description_type, offer.sdp.len())).unwrap_or_else(|| "no initial SDP".to_owned());
+            eprintln!(
+                "[COMPANION CALL] Local handoff ready: {role}, partner {}, {offer}. Native media is not enabled in this prototype.",
+                partner_id.as_deref().unwrap_or("unknown")
+            );
+        }
+        Err(error) => eprintln!("[COMPANION CALL] Local handoff failed: {error}"),
+    });
 }
 
 fn run_production_pairing() -> Result<(), String> {
@@ -623,6 +714,16 @@ fn run_companion_relay() -> Result<(), String> {
                         Ok(Message::Text(text)) => {
                             println!("[COMPANION RELAY] {text}");
                             if let Ok(mut event) = serde_json::from_str::<RelayEvent>(&text) {
+                                if event.event_type == "private_call_handoff" {
+                                    if let Some(call_key) = event.call_key.clone() {
+                                        start_private_call_handoff(
+                                            credential.clone(),
+                                            call_key,
+                                            event.role.clone(),
+                                            event.partner_id.clone(),
+                                        );
+                                    }
+                                }
                                 show_relay_notification(&mut event, &mut sound_player);
                             }
                         }

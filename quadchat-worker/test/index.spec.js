@@ -8,6 +8,9 @@ import { describe, it, expect } from "vitest";
 import worker, {
 	buildAutoMuteWrite,
 	buildBadMessageWrite,
+	buildJinxMuteWrite,
+	buildGenerationCheckedJinxWrite,
+	remainingJinxWrites,
 	buildSpamIncidentWrite,
 	findStandaloneProfanity,
 	findAdminBlockedTerms,
@@ -15,6 +18,30 @@ import worker, {
 	normalizeSpacedProfanityCandidates,
 	sha256Hex,
 } from "../src";
+
+it("limits jinx mute writes to the jinx field", () => {
+	const write = buildJinxMuteWrite({ project_id: "example" }, "user-1", true);
+	expect(write.update.fields).toEqual({ jinxMuted: { booleanValue: true } });
+	expect(write.updateMask.fieldPaths).toEqual(["jinxMuted"]);
+	expect(write.currentDocument).toEqual({ exists: true });
+});
+
+it("guards jinx writes with the Firestore profile version", () => {
+	const updateTime = "2026-12-03T00:00:00.000Z";
+	const write = buildGenerationCheckedJinxWrite({ project_id: "example" }, "user-1", false, "generation-1", updateTime);
+	expect(write.currentDocument).toEqual({ updateTime });
+	expect(write.updateMask.fieldPaths).toEqual(["jinxMuted", "jinxGeneration"]);
+	expect(write.update.fields).toEqual({
+		jinxMuted: { booleanValue: false },
+		jinxGeneration: { stringValue: "generation-1" }
+	});
+});
+
+it("preserves a newer mute for the same user after an older write completes", () => {
+	const written = [{ uid: "user-1", generation: "old" }];
+	const current = [...written, { uid: "user-1", generation: "new" }];
+	expect(remainingJinxWrites(current, written)).toEqual([{ uid: "user-1", generation: "new" }]);
+});
 
 describe("QuadChat Presence worker", () => {
 	it("responds with a status banner (unit style)", async () => {
@@ -61,8 +88,32 @@ describe("Swear filter standalone detection", () => {
 		expect(findStandaloneProfanity("password123", "password123")).toEqual([]);
 	});
 
-	it("returns empty when nothing was censored", () => {
-		expect(findStandaloneProfanity("hello world", "hello world")).toEqual([]);
+  it("returns empty when nothing was censored", () => {
+    expect(findStandaloneProfanity("hello world", "hello world")).toEqual([]);
+  });
+
+	it("does not flag censored one- or two-character tokens", () => {
+    expect(findStandaloneProfanity("MINE CRAFT A D D I C T!", "MINE CRAFT A * * * * *!"))
+      .toEqual([]);
+    expect(findStandaloneProfanity("ok", "**")).toEqual([]);
+  });
+});
+
+describe("Moderation CORS", () => {
+	it("allows both production app origins", async () => {
+		for (const origin of ["https://quad-chat.com", "https://quadchat-cf697.web.app"]) {
+			const response = await worker.fetch(
+				new Request("https://quadchat-worker.ariqipraditya.workers.dev/moderate", {
+					method: "OPTIONS",
+					headers: { Origin: origin },
+				}),
+				env,
+				createExecutionContext(),
+			);
+			expect(response.status).toBe(204);
+			expect(response.headers.get("Access-Control-Allow-Origin")).toBe(origin);
+			expect(response.headers.get("Vary")).toBe("Origin");
+		}
 	});
 
 	it("normalizes deliberately spaced words before provider matching", () => {
@@ -83,24 +134,6 @@ describe("Swear filter standalone detection", () => {
 		expect(findAdminBlockedTerms(normalizeSpacedProfanityCandidates("F u"))).toEqual(["fu"]);
 		expect(findAdminBlockedTerms("fu!")).toEqual(["fu"]);
 		expect(findAdminBlockedTerms("fun")).toEqual([]);
-	});
-});
-
-describe("Moderation CORS", () => {
-	it("allows both production app origins", async () => {
-		for (const origin of ["https://quad-chat.com", "https://quadchat-cf697.web.app"]) {
-			const response = await worker.fetch(
-				new Request("https://quadchat-worker.ariqipraditya.workers.dev/moderate", {
-					method: "OPTIONS",
-					headers: { Origin: origin },
-				}),
-				env,
-				createExecutionContext(),
-			);
-			expect(response.status).toBe(204);
-			expect(response.headers.get("Access-Control-Allow-Origin")).toBe(origin);
-			expect(response.headers.get("Vary")).toBe("Origin");
-		}
 	});
 });
 
