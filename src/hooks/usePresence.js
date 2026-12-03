@@ -28,7 +28,6 @@ export function usePresence(user) {
     let reconnectAttempt = 0;
     const maxReconnectDelay = 30000;
     let closed = false;
-    let pingInterval = null;
     let afkExpiryTimer = null;
 
     function scheduleAfkExpiry(entries) {
@@ -39,13 +38,6 @@ export function usePresence(user) {
         setAfkUsers((current) => new Set([...current].filter((userId) => entries[userId]?.expiresAt > Date.now())));
         scheduleAfkExpiry(entries);
       }, Math.max(1, Math.min(...expiries) - Date.now() + 50));
-    }
-
-    function clearPingInterval() {
-      if (pingInterval) {
-        clearInterval(pingInterval);
-        pingInterval = null;
-      }
     }
 
     async function connect() {
@@ -74,20 +66,12 @@ export function usePresence(user) {
           if (data.type === "sync") {
             authenticated = true;
             reconnectAttempt = 0;
-            clearPingInterval();
             setOnlineUsers(new Set(data.onlineUsers));
             setRichPresence(data.richPresence && typeof data.richPresence === "object" ? data.richPresence : {});
             const afk = data.afk && typeof data.afk === "object" ? data.afk : {};
             setAfkUsers(new Set(Object.keys(afk).filter((userId) => afk[userId]?.expiresAt > Date.now())));
             scheduleAfkExpiry(afk);
             setPresenceReady(true);
-            pingInterval = setInterval(() => {
-              if (ws?.readyState !== WebSocket.OPEN || !authenticated) {
-                clearPingInterval();
-                return;
-              }
-              ws.send(JSON.stringify({ type: "ping" }));
-            }, 10000);
           } else if (data.type === "presence") {
             if (!authenticated) return;
             setOnlineUsers((prev) => {
@@ -126,7 +110,6 @@ export function usePresence(user) {
       };
 
       ws.onclose = () => {
-        clearPingInterval();
         if (!closed) {
           const delay = Math.min(1000 * Math.pow(2, reconnectAttempt), maxReconnectDelay);
           reconnectAttempt++;
@@ -135,7 +118,6 @@ export function usePresence(user) {
       };
 
       ws.onerror = () => {
-        clearPingInterval();
         ws.close();
       };
     }
@@ -145,7 +127,6 @@ export function usePresence(user) {
     return () => {
       closed = true;
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
-      clearPingInterval();
       if (afkExpiryTimer) clearTimeout(afkExpiryTimer);
       if (ws) ws.close();
     };
