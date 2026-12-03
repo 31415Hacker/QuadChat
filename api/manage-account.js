@@ -112,7 +112,7 @@ export default async function handler(req, res) {
 
   try {
     const caller = await requireAdmin(req);
-    const { action, uid, password, spamMuteLevel, doNotDisturb } = parseBody(req);
+    const { action, uid, password, spamMuteLevel, doNotDisturb, inactive } = parseBody(req);
     if (!uid || typeof uid !== "string") {
       return res.status(400).json({ error: "Account ID is required." });
     }
@@ -139,6 +139,13 @@ export default async function handler(req, res) {
             .sort((a, b) => String(b.start || "").localeCompare(String(a.start || "")))
         }
       });
+    }
+
+    if (action === "inactive") {
+      if (typeof inactive !== "boolean") return res.status(400).json({ error: "Inactive must be true or false." });
+      if (!profileDoc.exists) return res.status(404).json({ error: "User profile not found." });
+      await profileDoc.ref.update({ inactive });
+      return res.status(200).json({ inactive, message: inactive ? "User marked inactive until they sign in." : "User marked active." });
     }
 
     if (!account && action !== "delete") {

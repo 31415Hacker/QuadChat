@@ -960,7 +960,11 @@ export default function App() {
         setGoogleGateUid("");
         writeSessionUserId(firebaseUser.uid);
         setSessionUserId(firebaseUser.uid);
-        saveUserProfile(firebaseUser).catch((firebaseError) => {
+        saveUserProfile(firebaseUser).then(async () => {
+          const profileRef = doc(db, "users", firebaseUser.uid);
+          const profile = await getDoc(profileRef);
+          if (profile.data()?.inactive === true) await updateDoc(profileRef, { inactive: false });
+        }).catch((firebaseError) => {
           setError(firebaseError.message);
         });
       } else {
@@ -2994,6 +2998,17 @@ export default function App() {
     }
   }
 
+  async function setAdminInactive(inactive) {
+    const result = await manageAccount("inactive", adminAccountId, "", { inactive });
+    if (result) {
+      setAdminAccountDetails((details) => details ? {
+        ...details,
+        profile: { ...details.profile, inactive: result.inactive }
+      } : details);
+      setAdminAccountMessage(result.message);
+    }
+  }
+
   function copyMagicLink() {
     navigator.clipboard.writeText(magicLinkUrl);
   }
@@ -4635,6 +4650,7 @@ export default function App() {
             unbanAdminAccount={unbanAdminAccount}
             setAdminSpamMuteLevel={setAdminSpamMuteLevel}
             setAdminDoNotDisturb={setAdminDoNotDisturb}
+            setAdminInactive={setAdminInactive}
            signupRequests={signupRequests}
            inviteCodes={inviteCodes}
            refreshSignupRequests={refreshSignupRequests}

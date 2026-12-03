@@ -261,6 +261,7 @@ service cloud.firestore {
 
       allow create: if signedIn()
         && !isDeletedUser(userId)
+        && !request.resource.data.keys().hasAny(["inactive"])
         && !request.resource.data.keys().hasAny(["jinxMuted", "jinxGeneration"])
         && !(('isAdmin' in request.resource.data && request.resource.data.isAdmin == true) &&
                request.resource.data.keys().hasAny(["muted", "mutedUntil", "mutedBy", "mutedUpdatedAt", "spamMuteLevel", "voiceMuted", "voiceMutedUntil", "voiceMutedBy", "voiceMutedUpdatedAt", "voiceMutedTemporary", "voiceMutedTemporaryUntil", "voiceMutedTemporaryBy", "voiceMutedTemporaryUpdatedAt"]))
@@ -279,6 +280,8 @@ service cloud.firestore {
       ;
 
       allow update: if signedIn()
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(["inactive"])
+            || (userId == request.auth.uid && "inactive" in request.resource.data && request.resource.data.inactive == false))
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["jinxMuted", "jinxGeneration"])
         && !(isProtectedAdminTarget() &&
                request.resource.data.diff(resource.data).affectedKeys().hasAny(["muted", "mutedUntil", "mutedBy", "mutedUpdatedAt", "voiceMuted", "voiceMutedUntil", "voiceMutedBy", "voiceMutedUpdatedAt", "voiceMutedTemporary", "voiceMutedTemporaryUntil", "voiceMutedTemporaryBy", "voiceMutedTemporaryUpdatedAt"]))

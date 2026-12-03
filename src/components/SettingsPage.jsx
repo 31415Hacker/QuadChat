@@ -222,6 +222,7 @@ export default function SettingsPage({
   deleteAdminAccount,
   banAdminAccount,
   unbanAdminAccount,
+  setAdminInactive,
   setAdminSpamMuteLevel,
   setAdminDoNotDisturb,
   signupRequests,
@@ -1293,7 +1294,11 @@ export default function SettingsPage({
                           <pre>{formatAdminValue({ authClaims: adminAccountDetails.authClaims, profile: adminAccountDetails.profile, providerDetails: adminAccountDetails.providerDetails })}</pre>
                         </details>
                       </details>
-                      {adminAccountDetails.protected ? <p className="settings-note">Protected admin and developer accounts cannot be changed here.</p> : <>
+                      <label className="toggle-row">
+                        <input type="checkbox" checked={adminAccountDetails.profile?.inactive === true} disabled={isManagingAccount} onChange={(event) => setAdminInactive(event.target.checked)} />
+                        <span>Inactive (hidden until next sign-in)</span>
+                      </label>
+                      {adminAccountDetails.protected ? <p className="settings-note">Protected admin and developer accounts cannot be changed here except for their inactive status.</p> : <>
                         <div className="admin-password-action">
                           <label htmlFor="admin-account-password">Set a new password</label>
                           <div>

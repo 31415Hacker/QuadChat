@@ -77,7 +77,7 @@ export default function UsersSidebar({
         </button>
       ) : null}
       <div className="users-sidebar-list">
-        {Object.values(profiles).filter((profile) => !profile.banned).map((profile) => {
+        {Object.values(profiles).filter((profile) => !profile.banned && profile.inactive !== true).map((profile) => {
           const name = getProfileName(profile, profile.email || "");
           const muted = isProfileMuted(profile);
           const voiceMuted = isProfileVoiceMuted(profile);
