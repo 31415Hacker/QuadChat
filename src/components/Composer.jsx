@@ -11,6 +11,7 @@ import {
   Pause,
   Play,
   Plus,
+  Search,
   Send,
   Smile,
   Trash2,
@@ -545,7 +546,7 @@ export default function Composer({
         <Dialog ariaLabel="Choose a GIF" className="status-modal" onClose={() => setShowGifPicker(false)}>
           <div className="status-modal-header">
             <Film size={18} /><span>Choose a GIF</span>
-            <button className="modal-close" type="button" onClick={() => setShowGifPicker(false)}><X size={18} /></button>
+            <button className="modal-close" type="button" onClick={() => setShowGifPicker(false)} aria-label="Close GIF picker"><X size={18} /></button>
           </div>
           <div className="gif-search-form">
             <input
@@ -559,7 +560,7 @@ export default function Composer({
               }}
               placeholder="Search GIFs"
             />
-            <button type="button" onClick={searchGifs}>Search</button>
+            <button type="button" onClick={searchGifs} aria-label="Search GIFs" title="Search GIFs"><Search size={16} aria-hidden="true" /></button>
           </div>
           {gifResults.length ? <div className="gif-results">{gifResults.map((gif) => (
             <button key={gif.id} type="button" onClick={async () => {

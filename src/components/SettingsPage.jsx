@@ -5,10 +5,15 @@ import {
   Chrome,
   CircleUserRound,
   Copy,
+  Download,
   Eye,
   ImagePlus,
   KeyRound,
+  Link,
   Moon,
+  Pencil,
+  Plus,
+  Save,
   Settings,
   ShieldCheck,
   Trash2,
@@ -311,6 +316,8 @@ export default function SettingsPage({
         className="settings-close-btn"
         type="button"
         onClick={onClose}
+        aria-label="Close settings"
+        title="Close settings"
       >
         <X size={20} />
       </button>
@@ -476,8 +483,8 @@ export default function SettingsPage({
                     <h3>Schedule</h3>
                     <p>Share when you are usually online and add date-specific changes.</p>
                   </div>
-                  <button type="button" onClick={() => setIsScheduleEditorOpen(true)}>
-                    Edit schedule
+                  <button className="symbol-action" type="button" onClick={() => setIsScheduleEditorOpen(true)} aria-label="Edit schedule">
+                    <Pencil size={16} aria-hidden="true" /> <span>Schedule</span>
                   </button>
                 </section>
 
@@ -488,8 +495,8 @@ export default function SettingsPage({
                 ) : null}
 
                 <div className="settings-actions">
-                  <button type="submit" disabled={isSavingSettings}>
-                    Save changes
+                  <button className="symbol-action" type="submit" disabled={isSavingSettings} aria-label="Save changes">
+                    <Save size={16} aria-hidden="true" /> <span>Save</span>
                   </button>
                 </div>
               </>
@@ -657,8 +664,8 @@ export default function SettingsPage({
                   </button>
                 </section>
                 <div className="settings-actions">
-                  <button type="submit" disabled={isSavingSettings}>
-                    Save changes
+                  <button className="symbol-action" type="submit" disabled={isSavingSettings} aria-label="Save changes">
+                    <Save size={16} aria-hidden="true" /> <span>Save</span>
                   </button>
                 </div>
               </>
@@ -1030,12 +1037,12 @@ export default function SettingsPage({
                     const platform = detectCompanionPlatform();
                     const file = platform === "windows" ? "quadchat-background-service-windows-x64-setup.exe" : platform === "macos" ? "quadchat-background-service-macos-arm64.pkg" : "quadchat-background-service-linux-x64.deb";
                     return `https://github.com/31415Hacker/QuadChat/releases/download/background-service-latest/${file}`;
-                  })()} onClick={() => setCompanionTutorialPlatform(detectCompanionPlatform())}>Install QuadChat Service</a>
+                  })()} onClick={() => setCompanionTutorialPlatform(detectCompanionPlatform())} aria-label="Install QuadChat Service"><Download size={17} aria-hidden="true" /><span>Service</span></a>
                 </section>
                 <section className="settings-section-box">
                   <div><h3>Browser game activity <span className="tag tag-safe">Optional</span></h3><p>Link the separate Chrome extension to share Blooket, Bloxd.io, CrazyGames, or HotGames activity. It only checks your active tab on those sites. Download and unzip it, then use Chrome’s Extensions page → Developer mode → Load unpacked.</p></div>
-                  <a className="background-service-download" download href="/quadchat-browser-extension.zip">Download Chrome extension</a>
-                  <button type="button" onClick={createBrowserExtensionLink}>Generate link code</button>
+                  <a className="background-service-download" download href="/quadchat-browser-extension.zip" aria-label="Download Chrome extension"><Download size={17} aria-hidden="true" /><span>Extension</span></a>
+                  <button className="symbol-action" type="button" onClick={createBrowserExtensionLink} aria-label="Generate link code"><Link size={16} aria-hidden="true" /> <span>Link code</span></button>
                   {browserExtensionCode ? <p>Enter this code in the extension within 10 minutes: <strong>{browserExtensionCode}</strong></p> : null}
                 </section>
                 <section className="settings-section-box">
@@ -1109,11 +1116,13 @@ export default function SettingsPage({
                       ))}
                     </select>
                     <button
+                      className="symbol-action"
+                      aria-label="Generate magic link"
                       disabled={!magicLinkEmail || isGeneratingLink}
                       onClick={generateMagicLink}
                       type="button"
                     >
-                      {isGeneratingLink ? "Generating..." : "Generate magic link"}
+                      <Link size={16} aria-hidden="true" /> <span>{isGeneratingLink ? "Generating..." : "Magic link"}</span>
                     </button>
                   </div>
                   {magicLinkError ? (
@@ -1187,11 +1196,13 @@ export default function SettingsPage({
                       maxLength={120}
                     />
                     <button
+                      className="symbol-action"
+                      aria-label="Create invite code"
                       disabled={isCreatingCode}
                       onClick={createInviteCode}
                       type="button"
                     >
-                      {isCreatingCode ? "Creating..." : "Create invite code"}
+                      <Plus size={16} aria-hidden="true" /> <span>{isCreatingCode ? "Creating..." : "Invite code"}</span>
                     </button>
                   </div>
                   {newInviteCode ? (

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { X } from "lucide-react";
+import { Monitor, X } from "lucide-react";
 import { loadAccountSessions, revokeAccountSession, sessionOperatingSystem } from "../utils/accountSessions.js";
 import Dialog from "./Dialog.jsx";
 
@@ -47,7 +47,7 @@ export default function AccountSessions({ user, onSignOut }) {
     <>
     <section className="settings-section-box">
       <div><h3>Active sessions</h3><p>Manage devices signed in to your account.</p></div>
-      <button type="button" onClick={() => setIsOpen(true)}>Manage sessions</button>
+      <button className="symbol-action" type="button" onClick={() => setIsOpen(true)} aria-label="Manage sessions"><Monitor size={16} aria-hidden="true" /> <span>Sessions</span></button>
     </section>
     {isOpen ? (
       <Dialog ariaLabel="Manage sessions" className="settings-modal account-sessions-modal"

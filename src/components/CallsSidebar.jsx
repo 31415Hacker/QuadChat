@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Globe, Lock, Phone, Plus, Trash2, UserPlus } from "lucide-react";
+import { Globe, Lock, Phone, PhoneOff, Plus, Trash2, UserPlus } from "lucide-react";
 
 function CallRow({ call, isCurrent, sessionUserId, onJoinCall, onDeleteCall, onInviteCall }) {
   const count = call.participantCount || 0;
@@ -136,9 +136,9 @@ export default function CallsSidebar({
       <div className="calls-body">
         <div className="calls-create-box">
           {!showCreate ? (
-            <button className="calls-create-button" type="button" onClick={() => setShowCreate(true)}>
+            <button className="calls-create-button" type="button" onClick={() => setShowCreate(true)} aria-label="Create a call">
               <Plus size={16} />
-              Create a call
+              Call
             </button>
           ) : (
             <div className="calls-create-form">
@@ -201,8 +201,8 @@ export default function CallsSidebar({
         </div>
 
         {groupCallStatus === "connected" || groupCallStatus === "connecting" ? (
-          <button className="calls-leave" type="button" onClick={onLeaveCall}>
-            Leave current call
+          <button className="calls-leave symbol-action" type="button" onClick={onLeaveCall} aria-label="Leave current call">
+            <PhoneOff size={16} aria-hidden="true" /> Leave
           </button>
         ) : null}
 

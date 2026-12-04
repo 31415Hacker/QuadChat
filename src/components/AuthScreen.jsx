@@ -1,7 +1,10 @@
 import { isSignInWithEmailLink } from "firebase/auth";
 import {
+  ArrowLeft,
   Chrome,
   KeyRound,
+  LogIn,
+  Send,
   ShieldCheck,
   UserRound,
   UserPlus,
@@ -91,17 +94,17 @@ export default function AuthScreen({
             maxLength={64}
           />
           {error ? <div className="error-banner inline-error" role="alert">{error}</div> : null}
-          <button type="button" onClick={() => handleGoogleGateCode(signupCode)} disabled={!signupCode.trim()}>
-            Join with invite code
+          <button className="symbol-action" type="button" onClick={() => handleGoogleGateCode(signupCode)} disabled={!signupCode.trim()} aria-label="Join with invite code">
+            <Ticket size={17} aria-hidden="true" /> Join
           </button>
           <div className="auth-divider">
             <span>or</span>
           </div>
-          <button type="button" onClick={handleGoogleGateRequest}>
-            Request access
+          <button className="symbol-action" type="button" onClick={handleGoogleGateRequest} aria-label="Request access">
+            <Send size={17} aria-hidden="true" /> Access
           </button>
           <button className="google-button" type="button" onClick={cancelGoogleGate}>
-            Back
+            <ArrowLeft size={17} aria-hidden="true" /> Back
           </button>
         </div>
       </section>
@@ -200,10 +203,12 @@ export default function AuthScreen({
           />
           {emailLinkError ? <div className="error-banner inline-error" role="alert">{emailLinkError}</div> : null}
           <button
+            className="symbol-action"
             type="submit"
             disabled={!pendingEmailLinkEmail.trim()}
+            aria-label="Sign in with magic link"
           >
-            Sign in with magic link
+            <LogIn size={17} aria-hidden="true" /> Magic link
           </button>
         </form>
       ) : (
@@ -300,22 +305,27 @@ export default function AuthScreen({
               <TurnstileWidget siteKey={import.meta.env.VITE_TURNSTILE_SITE_KEY} onToken={setSignupTurnstileToken} refreshKey={captchaRefreshKey} />
             ) : null}
             <button
+              className="symbol-action"
               type="submit"
+              aria-label={authView === "signup" ? "Create account" : "Sign in"}
               disabled={
                 !email.trim() ||
                 (authView === "signin" && !password.trim()) ||
                 (authView === "signup" && (!draftName.trim() || !password.trim() || !signupTurnstileToken || !signupCode.trim()))
               }
             >
-              {authView === "signup" ? "Create account" : "Sign in"}
+              {authView === "signup" ? <UserPlus size={17} aria-hidden="true" /> : <LogIn size={17} aria-hidden="true" />}
+              {authView === "signup" ? "Account" : "Sign in"}
             </button>
             {authView === "signup" ? (
               <button
+                className="symbol-action"
                 type="button"
                 onClick={handleRequestAccess}
                 disabled={!email.trim() || !draftName.trim() || !signupTurnstileToken}
+                aria-label="Request access"
               >
-                Request access
+                <Send size={17} aria-hidden="true" /> Access
               </button>
             ) : null}
             {authView === "signin" ? (

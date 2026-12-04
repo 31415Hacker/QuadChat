@@ -3233,12 +3233,54 @@ export default function App() {
     const parts = cleanMessage.trim().split(/\s+/);
     const command = parts[0]?.toLowerCase();
 
-    if (!["?mute", "?unmute", "?mute-v", "?mute-vt", "?warn", "?unwarn", "?purge"].includes(command)) {
+    if (!["?mute", "?unmute", "?mute-v", "?mute-vt", "?warn", "?unwarn", "?purge", "?admin", "?developer"].includes(command)) {
       return null;
     }
 
     if (!isCurrentUserAdmin) {
+      if (command === "?admin" || command === "?developer") {
+        setError("Only admins or developers can grant roles.");
+        return { handled: true };
+      }
       return null;
+    }
+
+    if (command === "?admin" || command === "?developer") {
+      if (command === "?developer" && !isCurrentUserDeveloper) {
+        setError("Only developers can grant developer status.");
+        return { handled: true };
+      }
+      const targetName = parts[1];
+      if (parts.length !== 2 || !targetName || normalizeName(targetName) === "everyone") {
+        setError(`Use ${command} username for one user.`);
+        return { handled: true };
+      }
+      const targets = findCommandTargets(targetName);
+      if (targets.length !== 1) {
+        setError(targets.length ? "Multiple users match that name. Use their exact email or user ID." : `Could not find ${targetName}.`);
+        return { handled: true };
+      }
+      const target = targets[0];
+      const field = command === "?admin" ? "isAdmin" : "isDeveloper";
+      const role = command === "?admin" ? "admin" : "developer";
+      const name = getProfileName(target, targetName);
+      if (target[field] === true) {
+        setError(`${name} is already a${role === "admin" ? "n" : ""} ${role}.`);
+        return { handled: true };
+      }
+      const confirmed = await ask(`Give ${name} ${role} access?`, {
+        title: `Grant ${role} access?`, confirmLabel: "Grant access"
+      });
+      if (!confirmed) return { handled: true };
+      await updateDoc(doc(db, "users", target.id), { [field]: true });
+      setError("");
+      return {
+        handled: false,
+        metadata: {
+          adminCommand: true, command, commandTarget: targetName,
+          notificationText: `@${name} was granted ${role} access`, targetUserId: target.id
+        }
+      };
     }
 
     if (command === "?warn") {

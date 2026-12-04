@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Eye, EyeOff } from "lucide-react";
+import { ArrowLeft, Eye, EyeOff, RefreshCw } from "lucide-react";
 import appPackage from "../../package.json";
 
 const QUADCHAT_STARTED_AT = new Date("2026-06-01T10:02:08.000Z");
@@ -381,8 +381,8 @@ export default function DeveloperDashboard() {
           <p>Live application and provider data, refreshed every minute while you are active. Provider credentials stay server-side and are never returned to the browser.</p>
         </div>
         <div>
-          <button className="ghost-button" disabled={isLoadingStats} onClick={loadStats} type="button">{isLoadingStats ? "Refreshing…" : "Refresh"}</button>
-          <button className="ghost-button" onClick={() => { window.location.href = "/"; }} type="button">Back to QuadChat</button>
+          <button className="ghost-button symbol-action" disabled={isLoadingStats} onClick={loadStats} type="button" aria-label="Refresh dashboard"><RefreshCw size={16} aria-hidden="true" /> {isLoadingStats ? "Refreshing…" : "Refresh"}</button>
+          <button className="ghost-button symbol-action" onClick={() => { window.location.href = "/"; }} type="button" aria-label="Back to QuadChat"><ArrowLeft size={16} aria-hidden="true" /> QuadChat</button>
         </div>
       </header>
 

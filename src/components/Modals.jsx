@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Clock, MessageCircle, Phone, PhoneIncoming, PhoneOff, Plus, UserPlus, UserRound, X } from "lucide-react";
+import { CalendarDays, Check, Clock, MessageCircle, Phone, PhoneIncoming, PhoneOff, Plus, Save, UserPlus, UserRound, X } from "lucide-react";
 import GameSessionCard from "../GameSessionCard.jsx";
 import Dialog from "./Dialog.jsx";
 import { getInitials, getProfileName } from "../utils/names.js";
@@ -25,7 +25,7 @@ export function StatusModal({
         <div className="status-modal-header">
           <Clock size={18} />
           <span>Set status</span>
-          <button className="modal-close" type="button" onClick={() => setStatusModalOpen(false)}>
+          <button className="modal-close" type="button" onClick={() => setStatusModalOpen(false)} aria-label="Close status">
             <X size={18} />
           </button>
         </div>
@@ -53,15 +53,15 @@ export function StatusModal({
           maxLength={80}
         />
 
-        <button className="ghost-button status-calendar-button" onClick={onOpenCalendar} type="button">Manage calendar</button>
+        <button className="ghost-button status-calendar-button symbol-action" onClick={onOpenCalendar} type="button" aria-label="Manage calendar"><CalendarDays size={16} aria-hidden="true" /> Calendar</button>
 
         <div className="status-modal-actions">
           <button
             type="button"
-            className="save-status-btn"
+            className="save-status-btn symbol-action"
             onClick={saveStatus}
           >
-            Save
+            <Save size={16} aria-hidden="true" /> Save
           </button>
         </div>
     </Dialog>

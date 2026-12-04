@@ -39,15 +39,15 @@ service cloud.firestore {
 
     function isAdmin() {
       return signedIn() && (
-        request.auth.token.admin == true ||
-        (currentUserExists() && currentUserDoc().data.isAdmin == true)
+        request.auth.token.get('admin', false) == true ||
+        currentUserDoc().data.get('isAdmin', false) == true
       );
     }
 
     function isDeveloper() {
       return signedIn() && (
-        request.auth.token.developer == true ||
-        (currentUserExists() && currentUserDoc().data.isDeveloper == true)
+        request.auth.token.get('developer', false) == true ||
+        currentUserDoc().data.get('isDeveloper', false) == true
       );
     }
 
@@ -278,6 +278,7 @@ service cloud.firestore {
 
       allow create: if signedIn()
         && !isDeletedUser(userId)
+        && (!request.resource.data.keys().hasAny(["isDeveloper"]) || request.resource.data.isDeveloper == false || isDeveloper())
         && !request.resource.data.keys().hasAny(["banned", "bannedAt", "bannedBy", "unbannedAt", "unbannedBy", "banRevocationPending"])
         && !request.resource.data.keys().hasAny(["inactive"])
         && !request.resource.data.keys().hasAny(["jinxMuted", "jinxGeneration"])
@@ -298,6 +299,7 @@ service cloud.firestore {
       ;
 
       allow update: if signedIn()
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(["isDeveloper"]) || isDeveloper())
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["banned", "bannedAt", "bannedBy", "unbannedAt", "unbannedBy", "banRevocationPending"])
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(["inactive"])
             || (userId == request.auth.uid && "inactive" in request.resource.data && request.resource.data.inactive == false))

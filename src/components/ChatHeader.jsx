@@ -82,9 +82,10 @@ export default function ChatHeader({
           type="button"
           onClick={onToggleCallsView}
           title={callsView ? "Back to channels" : "View active group calls"}
+          aria-label={callsView ? "Switch to channels" : "Switch to calls"}
         >
           {callsView ? <MessageCircle size={18} /> : <Users size={18} />}
-          <span>{callsView ? "Switch to channels" : "Switch to calls"}</span>
+          <span>{callsView ? "Channels" : "Calls"}</span>
         </button>
         <div className="search-wrap" ref={searchPanelRef}>
         <button
@@ -121,8 +122,9 @@ export default function ChatHeader({
                 onClick={runSearch}
                 disabled={!searchQuery.trim() || searching}
                 title="Search"
+                aria-label="Search messages"
               >
-                Search
+                <Search size={16} aria-hidden="true" />
               </button>
             </div>
             {searching ? (
