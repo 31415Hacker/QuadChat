@@ -26,6 +26,7 @@ import { NOISE_MODES, NOISE_MODE_LABELS, NOISE_MODE_HINTS } from "../utils/noise
 import Dialog from "./Dialog.jsx";
 import ScheduleEditor from "./ScheduleEditor.jsx";
 import AccountSessions from "./AccountSessions.jsx";
+import CompanionDevices from "./CompanionDevices.jsx";
 
 function formatAdminValue(value) {
   if (value === null || value === undefined || value === "") return "Not available";
@@ -248,7 +249,6 @@ export default function SettingsPage({
   const [isScheduleEditorOpen, setIsScheduleEditorOpen] = useState(false);
   const [isSpamProtectionOpen, setIsSpamProtectionOpen] = useState(false);
   const [copiedInviteCode, setCopiedInviteCode] = useState("");
-  const [companionDevices, setCompanionDevices] = useState([]);
   const [companionDeviceError, setCompanionDeviceError] = useState("");
   const [browserExtensionCode, setBrowserExtensionCode] = useState("");
   const [isExtensionTutorialOpen, setIsExtensionTutorialOpen] = useState(false);
@@ -259,25 +259,6 @@ export default function SettingsPage({
     .replace(/^ws:/, "http:")
     .replace(/\/$/, "");
 
-  const refreshCompanionDevices = async () => {
-    if (!user || !companionWorkerUrl || import.meta.env.VITE_USE_FIREBASE_EMULATORS === "true") return;
-    try {
-      const response = await fetch(`${companionWorkerUrl}/companion/devices`, { headers: { Authorization: `Bearer ${await user.getIdToken()}` } });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not load devices");
-      setCompanionDevices(data.devices || []);
-      setCompanionDeviceError("");
-    } catch (error) { setCompanionDeviceError(error.message); }
-  };
-
-  const revokeCompanionDevice = async (body) => {
-    try {
-      const response = await fetch(`${companionWorkerUrl}/companion/devices`, { method: "DELETE", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` }, body: JSON.stringify(body) });
-      if (!response.ok) throw new Error("Could not revoke device");
-      refreshCompanionDevices();
-    } catch (error) { setCompanionDeviceError(error.message); }
-  };
-
   const createBrowserExtensionLink = async () => {
     try {
       const response = await fetch(`${companionWorkerUrl}/browser-extension/link`, { method: "POST", headers: { Authorization: `Bearer ${await user.getIdToken()}` } });
@@ -286,8 +267,6 @@ export default function SettingsPage({
       setBrowserExtensionCode(data.code);
     } catch (error) { setCompanionDeviceError(error.message); }
   };
-
-  useEffect(() => { if (settingsTab === "advanced") refreshCompanionDevices(); }, [settingsTab]);
 
   useEffect(() => {
     if (!copiedInviteCode) return undefined;
@@ -1045,13 +1024,9 @@ export default function SettingsPage({
                   <a className="background-service-download" download href="/quadchat-browser-extension.zip" aria-label="Download Chrome extension" onClick={() => setIsExtensionTutorialOpen(true)}><Download size={17} aria-hidden="true" /><span>Extension</span></a>
                   <button className="symbol-action" type="button" onClick={createBrowserExtensionLink} aria-label="Generate link code"><Link size={16} aria-hidden="true" /> <span>Link code</span></button>
                   {browserExtensionCode ? <p>Enter this code in the extension within 10 minutes: <strong>{browserExtensionCode}</strong></p> : null}
+                  {companionDeviceError ? <p className="error-banner inline-error" role="alert">{companionDeviceError}</p> : null}
                 </section>
-                <section className="settings-section-box">
-                  <div><h3>Paired service devices</h3><p>Only these devices can receive companion alerts for your account.</p></div>
-                  {companionDevices.length ? companionDevices.map((device) => <div className="admin-account-row" key={device.deviceId}><span>Device {device.deviceId.slice(0, 8)} · last connected {device.lastConnectedAt ? new Date(device.lastConnectedAt).toLocaleString() : "never"}</span><button type="button" onClick={() => revokeCompanionDevice({ deviceId: device.deviceId })}>Revoke</button></div>) : <p>No paired devices.</p>}
-                  {companionDevices.length ? <button type="button" onClick={() => revokeCompanionDevice({ all: true })}>Revoke all devices</button> : null}
-                  {companionDeviceError ? <p className="error-banner inline-error">{companionDeviceError}</p> : null}
-                </section>
+                <CompanionDevices user={user} workerUrl={import.meta.env.VITE_USE_FIREBASE_EMULATORS === "true" ? "" : companionWorkerUrl} onSignOut={onSessionSignOut} />
               </>
             ) : null}
             {companionTutorialPlatform ? <CompanionInstallTutorial onClose={() => setCompanionTutorialPlatform("")} platform={companionTutorialPlatform} /> : null}
