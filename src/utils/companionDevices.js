@@ -12,3 +12,22 @@ export async function companionDevicesRequest({ user, workerUrl, body, fetcher =
   }
   return data;
 }
+
+// A Worker 401 can also mean its device handler failed. Confirm the Firebase
+// session independently before treating it as a reason to sign out.
+export async function classifyCompanionError(error, user, validateSession) {
+  if (error.status !== 401) return { invalidSession: false, message: error.message || "Could not manage devices." };
+  try {
+    await validateSession(user);
+    return { invalidSession: false, message: "Could not access paired devices. Please try again." };
+  } catch (validationError) {
+    const invalidSession = [
+      "permission-denied", "firestore/permission-denied", "unauthenticated",
+      "auth/user-disabled", "auth/user-token-expired", "auth/invalid-user-token", "session/invalid"
+    ].includes(validationError.code);
+    return {
+      invalidSession,
+      message: invalidSession ? "Your session is no longer active." : "Could not verify your session. Check your connection and try again."
+    };
+  }
+}

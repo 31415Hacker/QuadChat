@@ -78,6 +78,7 @@ import {
   getFilePreview
 } from "./utils/messages.jsx";
 import { checkMessageProfanity } from "./utils/profanity.js";
+import { signOutCurrentSession } from "./utils/accountSessions.js";
 import { bootstrapFreshSession, isTransientSessionError, validateSessionUser } from "./utils/sessionBootstrap.js";
 import {
   getAuthErrorMessage,
@@ -2511,13 +2512,13 @@ export default function App() {
 
   async function signOut() {
     try {
-      await signOutOfFirebase(auth);
+      await signOutCurrentSession(user, () => signOutOfFirebase(auth));
       clearSessionUserId();
       setSessionUserId("");
       setMessage("");
       setError("");
     } catch (firebaseError) {
-      setError(getAuthErrorMessage(firebaseError));
+      setError(`Could not sign out securely. Check your connection and try again. ${getAuthErrorMessage(firebaseError) || ""}`.trim());
     }
   }
 

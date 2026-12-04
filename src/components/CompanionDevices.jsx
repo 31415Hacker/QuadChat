@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { Monitor, X } from "lucide-react";
 import Dialog from "./Dialog.jsx";
-import { companionDevicesRequest } from "../utils/companionDevices.js";
+import { auth, db } from "../../firebase.js";
+import { validateSessionUser } from "../utils/sessionBootstrap.js";
+import { classifyCompanionError, companionDevicesRequest } from "../utils/companionDevices.js";
 
 export default function CompanionDevices({ user, workerUrl, onSignOut }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -19,11 +21,13 @@ export default function CompanionDevices({ user, workerUrl, onSignOut }) {
     setError("");
     companionDevicesRequest({ user, workerUrl }).then((result) => {
       if (active) setDevices(result.devices);
-    }).catch((err) => {
+    }).catch(async (err) => {
+      if (!active) return;
+      const result = await classifyCompanionError(err, user, (currentUser) => validateSessionUser(currentUser, db));
       if (!active) return;
       setDevices([]);
-      setError(err.message || "Could not load devices.");
-      if (err.status === 401) void onSignOut();
+      setError(result.message);
+      if (result.invalidSession && auth.currentUser === user) void onSignOut();
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [user, workerUrl, onSignOut, isOpen, reload]);
@@ -36,8 +40,9 @@ export default function CompanionDevices({ user, workerUrl, onSignOut }) {
       await companionDevicesRequest({ user, workerUrl, body });
       setReload((value) => value + 1);
     } catch (err) {
-      setError(err.message || "Could not revoke device.");
-      if (err.status === 401) void onSignOut();
+      const result = await classifyCompanionError(err, user, (currentUser) => validateSessionUser(currentUser, db));
+      setError(result.message);
+      if (result.invalidSession && auth.currentUser === user) void onSignOut();
     } finally {
       setBusy(false);
     }

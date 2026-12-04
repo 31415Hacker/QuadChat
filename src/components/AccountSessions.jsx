@@ -15,17 +15,39 @@ export default function AccountSessions({ user, onSignOut }) {
   useEffect(() => {
     if (!isOpen) return undefined;
     let active = true;
+    let inFlight = false;
     setLoading(true);
     setError("");
-    loadAccountSessions(user).then((result) => {
-      if (active) setSessions(result);
-    }).catch((err) => {
-      if (!active) return;
-      setSessions([]);
-      setError(err.message || "Could not load sessions.");
-      if (err.status === 401) void onSignOut();
-    }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
+    async function refresh() {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const result = await loadAccountSessions(user);
+        if (active) {
+          setSessions(result);
+          setError("");
+        }
+      } catch (err) {
+        if (!active) return;
+        setSessions([]);
+        setError(err.message || "Could not load sessions.");
+        if (err.status === 401) void onSignOut();
+      } finally {
+        inFlight = false;
+        if (active) setLoading(false);
+      }
+    }
+    void refresh();
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refresh();
+    }, 10000);
+    const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [user, reload, onSignOut, isOpen]);
 
   async function revoke(session) {

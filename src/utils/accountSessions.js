@@ -46,3 +46,8 @@ export async function revokeAccountSession(user, sessionId, current, signOut, fe
     if (current) await signOut();
   }
 }
+
+export async function signOutCurrentSession(user, signOut, fetcher = fetch) {
+  await sessionRequest(user, { action: "revoke-current" }, fetcher);
+  await signOut();
+}

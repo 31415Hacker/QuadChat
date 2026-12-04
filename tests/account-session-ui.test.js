@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { loadAccountSessions, revokeAccountSession, sessionOperatingSystem } from "../src/utils/accountSessions.js";
+import { loadAccountSessions, revokeAccountSession, sessionOperatingSystem, signOutCurrentSession } from "../src/utils/accountSessions.js";
 import { listActiveSessions } from "../server/signup/account-sessions.js";
 
 const id = "bfb40273-2b78-4fb4-a80a-bb5199f531ed";
@@ -56,4 +56,23 @@ test("revoking the current device signs out even when the response fails", async
     return result({ ok: true });
   });
   assert.equal(signOuts, 1);
+});
+
+test("normal sign-out revokes the credential's session before local sign-out", async () => {
+  const events = [];
+  await signOutCurrentSession(user, async () => { events.push("signed out"); }, async (_url, options) => {
+    assert.deepEqual(JSON.parse(options.body), { action: "revoke-current" });
+    assert.equal(options.headers.Authorization, "Bearer token");
+    events.push("revoked");
+    return result({ ok: true });
+  });
+  assert.deepEqual(events, ["revoked", "signed out"]);
+});
+
+test("normal sign-out reports a revocation failure instead of leaving a falsely signed-out session", async () => {
+  let signedOut = false;
+  await assert.rejects(signOutCurrentSession(user, async () => { signedOut = true; }, async () => {
+    throw new Error("offline");
+  }), /offline/);
+  assert.equal(signedOut, false);
 });

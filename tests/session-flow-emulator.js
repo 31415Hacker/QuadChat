@@ -6,10 +6,10 @@ import { getAuth as getAdminAuth } from "firebase-admin/auth";
 import { getFirestore as getAdminFirestore } from "firebase-admin/firestore";
 import { getDatabase as getAdminDatabase } from "firebase-admin/database";
 import { initializeApp, deleteApp } from "firebase/app";
-import { connectAuthEmulator, getAuth, signInWithEmailAndPassword, signInWithCustomToken } from "firebase/auth";
+import { connectAuthEmulator, getAuth, signInWithEmailAndPassword, signInWithCustomToken, signOut } from "firebase/auth";
 import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore } from "firebase/firestore";
 import { bootstrapFreshSession, validateSessionUser } from "../src/utils/sessionBootstrap.js";
-import { loadAccountSessions, revokeAccountSession } from "../src/utils/accountSessions.js";
+import { loadAccountSessions, revokeAccountSession, signOutCurrentSession } from "../src/utils/accountSessions.js";
 
 if (!process.env.FIREBASE_AUTH_EMULATOR_HOST || !process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_DATABASE_EMULATOR_HOST) {
   throw new Error("All three Firebase emulators are required.");
@@ -203,6 +203,22 @@ try {
   const googleMint = await call(google.idToken, "register");
   assert.equal(googleMint.status, 201);
   assert.equal((await adminDb.doc(`users/${google.localId}`).get()).exists, true);
+
+  const logoutUid = "logout-test";
+  const logoutEmail = "logout@example.com";
+  await adminAuth.createUser({ uid: logoutUid, email: logoutEmail, password: "password123" });
+  await adminDb.doc(`users/${logoutUid}`).set({ id: logoutUid, email: logoutEmail });
+  await adminDb.doc(`approved-users/${logoutEmail}`).set({ uid: logoutUid });
+  const logoutFresh = (await signInWithEmailAndPassword(auth, logoutEmail, "password123")).user;
+  const logoutUser = await bootstrapFreshSession(auth, db, logoutFresh, { fetch: sessionFetch });
+  const logoutToken = await logoutUser.getIdToken();
+  const logoutSessionId = (await logoutUser.getIdTokenResult()).claims.sessionId;
+  await signOutCurrentSession(logoutUser, () => signOut(auth), sessionFetch);
+  assert.equal(auth.currentUser, null);
+  assert.equal((await adminDb.doc(`users/${logoutUid}/loginSessions/${logoutSessionId}`).get()).data().revoked, true);
+  assert.equal((await adminRtdb.ref(`login-session-access/${logoutUid}/${logoutSessionId}`).get()).val().revoked, true);
+  assert.equal((await call(logoutToken, "list")).status, 401);
+  assert.equal((await rtdbRead(logoutToken)).status, 401);
   console.log("Session flow emulator checks passed.");
 } finally {
   await deleteApp(client);

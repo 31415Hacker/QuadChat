@@ -163,10 +163,11 @@ export default async function handler(req, res) {
     if (action === "list") {
       return res.status(200).json({ sessions: await listActiveSessions(sessions, identity.uid, currentSession.sessionId) });
     }
-    if (action === "revoke") {
-      if (typeof sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(sessionId)) return res.status(400).json({ error: "Invalid session" });
-      await revokeRtdbSessions(rtdb, identity.uid, [sessionId]);
-      await sessions.doc(sessionId).update({ revoked: true, status: "revoked", revokedAt: FieldValue.serverTimestamp() });
+    if (action === "revoke" || action === "revoke-current") {
+      const targetSessionId = action === "revoke-current" ? currentSession.sessionId : sessionId;
+      if (typeof targetSessionId !== "string" || !/^[0-9a-f-]{36}$/.test(targetSessionId)) return res.status(400).json({ error: "Invalid session" });
+      await revokeRtdbSessions(rtdb, identity.uid, [targetSessionId]);
+      await sessions.doc(targetSessionId).update({ revoked: true, status: "revoked", revokedAt: FieldValue.serverTimestamp() });
       return res.status(200).json({ ok: true });
     }
     if (action === "revoke-all") {
