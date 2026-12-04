@@ -71,3 +71,10 @@ test("fresh bootstrap still fails and signs out when validation is offline", asy
   await assert.rejects(bootstrapFreshSession(auth, db, fresh, deps), (error) => isTransientSessionError(error));
   assert.equal(wasSignedOut(), true);
 });
+
+test("a hung server validation times out without accepting an unverified session", async () => {
+  await assert.rejects(
+    validateSessionUser(bound, db, () => new Promise(() => {}), 10),
+    (error) => error.code === "unavailable" && isTransientSessionError(error)
+  );
+});

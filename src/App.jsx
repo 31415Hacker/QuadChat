@@ -954,6 +954,9 @@ export default function App() {
     let generation = 0;
     let retryTimer = null;
     async function syncAuth(firebaseUser) {
+      // A delayed callback for the previous Firebase identity must not cancel
+      // validation already underway for the current one.
+      if (!active || authFlowRef.current || auth.currentUser !== firebaseUser) return;
       const run = ++generation;
       if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
       if (firebaseUser) {

@@ -8,17 +8,29 @@ export function isTransientSessionError(error) {
 }
 
 // A server read is intentional: cached data cannot establish an active session.
-export async function validateSessionUser(user, db, readProfile = getDocFromServer) {
-  const token = await user.getIdTokenResult();
-  if (!user.uid || token.claims.sub !== user.uid ||
-      typeof token.claims.sessionId !== "string" || !SESSION_ID.test(token.claims.sessionId)) {
-    throw Object.assign(new Error("Your session is not active. Please sign in again."), { code: "session/invalid" });
+export async function validateSessionUser(user, db, readProfile = getDocFromServer, timeoutMs = 15000) {
+  let timeout;
+  try {
+    return await Promise.race([
+      (async () => {
+        const token = await user.getIdTokenResult();
+        if (!user.uid || token.claims.sub !== user.uid ||
+            typeof token.claims.sessionId !== "string" || !SESSION_ID.test(token.claims.sessionId)) {
+          throw Object.assign(new Error("Your session is not active. Please sign in again."), { code: "session/invalid" });
+        }
+        const profile = await readProfile(doc(db, "users", user.uid));
+        if (!profile.exists()) {
+          throw Object.assign(new Error("Your session is not active. Please sign in again."), { code: "session/invalid" });
+        }
+        return user;
+      })(),
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(Object.assign(new Error("Session verification timed out."), { code: "unavailable" })), timeoutMs);
+      })
+    ]);
+  } finally {
+    clearTimeout(timeout);
   }
-  const profile = await readProfile(doc(db, "users", user.uid));
-  if (!profile.exists()) {
-    throw Object.assign(new Error("Your session is not active. Please sign in again."), { code: "session/invalid" });
-  }
-  return user;
 }
 
 export async function bootstrapFreshSession(auth, db, freshUser, dependencies = {}) {

@@ -43,8 +43,8 @@ class ErrorBoundary extends Component {
 
 createRoot(document.getElementById("root")).render(
   <React.StrictMode>
+    <HideSplash />
     <ErrorBoundary>
-      <HideSplash />
       <App />
     </ErrorBoundary>
   </React.StrictMode>
