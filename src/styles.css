@@ -855,6 +855,49 @@ button:disabled {
   width: min(100%, 500px);
 }
 
+.account-sessions-modal {
+  box-sizing: border-box;
+  max-height: min(80vh, 720px);
+  overflow-y: auto;
+}
+
+.account-session-card {
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+}
+
+.account-session-card h3,
+.account-session-card p {
+  margin: 0;
+}
+
+.account-session-card p {
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+}
+
+.account-session-agent {
+  overflow-wrap: anywhere;
+}
+
+.account-session-card > button {
+  justify-self: start;
+}
+
+.account-session-confirm {
+  display: grid;
+  gap: 8px;
+}
+
+.account-session-confirm > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .settings-header {
   align-items: flex-start;
   display: flex;

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { loadAccountSessions, revokeAccountSession } from "../src/utils/accountSessions.js";
+import { loadAccountSessions, revokeAccountSession, sessionOperatingSystem } from "../src/utils/accountSessions.js";
 import { listActiveSessions } from "../server/signup/account-sessions.js";
 
 const id = "bfb40273-2b78-4fb4-a80a-bb5199f531ed";
@@ -8,9 +8,22 @@ const other = "cfb40273-2b78-4fb4-a80a-bb5199f531ed";
 const user = { getIdToken: async () => "token", getIdTokenResult: async () => ({ claims: { sessionId: id } }) };
 const result = (body, status = 200) => ({ ok: status === 200, status, json: async () => body });
 
+test("session OS labels handle overlapping user agent strings", () => {
+  for (const [agent, expected] of [
+    ["Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Windows"],
+    ["Mozilla/5.0 (X11; CrOS x86_64 12345)", "ChromeOS"],
+    ["Mozilla/5.0 (Linux; Android 14)", "Android"],
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", "iOS"],
+    ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", "macOS"],
+    ["Mozilla/5.0 (X11; Linux x86_64)", "Linux"],
+    ["", "Unknown OS"],
+    [null, "Unknown OS"]
+  ]) assert.equal(sessionOperatingSystem(agent), expected);
+});
+
 test("server list includes only matching active records for the owner", async () => {
   const entry = (sid, data) => ({ id: sid, data: () => data });
-  const active = { uid: "owner", sessionId: id, status: "active", revoked: false, userAgent: "browser" };
+  const active = { uid: "owner", sessionId: id, status: "active", revoked: false, userAgent: "browser".repeat(100) };
   const sessions = { where(field, op, value) {
     assert.deepEqual([field, op, value], ["revoked", "==", false]);
     return { get: async () => ({ docs: [entry(id, active), entry(other, { ...active, uid: "other", sessionId: other }), entry(other, { ...active, sessionId: other, status: "revoked" })] }) };
@@ -18,7 +31,7 @@ test("server list includes only matching active records for the owner", async ()
   const list = await listActiveSessions(sessions, "owner", id);
   assert.equal(list.length, 1);
   assert.equal(list[0].current, true);
-  assert.equal(list[0].userAgent, "browser");
+  assert.equal(list[0].userAgent, "browser".repeat(100));
 });
 
 test("UI lists sessions with the authenticated token and rejects mismatched current device", async () => {

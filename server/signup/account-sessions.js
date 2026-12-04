@@ -56,7 +56,7 @@ export async function listActiveSessions(sessions, uid, currentSessionId) {
     return [{
       sessionId: entry.id,
       current: entry.id === currentSessionId,
-      userAgent: typeof data.userAgent === "string" ? data.userAgent.slice(0, 512) : "",
+      userAgent: typeof data.userAgent === "string" ? data.userAgent : "",
       provider: typeof data.provider === "string" ? data.provider : "",
       createdAt: data.createdAt?.toDate?.()?.toISOString() || null
     }];
@@ -116,7 +116,7 @@ export async function mintFreshSession({ identity, userAgent, auth, db, rtdb, no
       sessionId,
       uid: identity.uid,
       status: "active",
-      userAgent: String(userAgent || "").slice(0, 512),
+      userAgent: String(userAgent || ""),
       provider: identity.firebase.sign_in_provider,
       authTime: identity.auth_time,
       createdAt: FieldValue.serverTimestamp(),
