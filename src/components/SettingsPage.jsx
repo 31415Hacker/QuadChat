@@ -251,6 +251,7 @@ export default function SettingsPage({
   const [companionDevices, setCompanionDevices] = useState([]);
   const [companionDeviceError, setCompanionDeviceError] = useState("");
   const [browserExtensionCode, setBrowserExtensionCode] = useState("");
+  const [isExtensionTutorialOpen, setIsExtensionTutorialOpen] = useState(false);
   const [companionTutorialPlatform, setCompanionTutorialPlatform] = useState("");
 
   const companionWorkerUrl = (import.meta.env.VITE_PRESENCE_WORKER_URL || "")
@@ -1040,8 +1041,8 @@ export default function SettingsPage({
                   })()} onClick={() => setCompanionTutorialPlatform(detectCompanionPlatform())} aria-label="Install QuadChat Service"><Download size={17} aria-hidden="true" /><span>Service</span></a>
                 </section>
                 <section className="settings-section-box">
-                  <div><h3>Browser game activity <span className="tag tag-safe">Optional</span></h3><p>Link the separate Chrome extension to share Blooket, Bloxd.io, CrazyGames, or HotGames activity. It only checks your active tab on those sites. Download and unzip it, then use Chrome’s Extensions page → Developer mode → Load unpacked.</p></div>
-                  <a className="background-service-download" download href="/quadchat-browser-extension.zip" aria-label="Download Chrome extension"><Download size={17} aria-hidden="true" /><span>Extension</span></a>
+                  <div><h3>Browser game activity <span className="tag tag-safe">Optional</span></h3><p>Share activity from supported games using the Chrome extension.</p></div>
+                  <a className="background-service-download" download href="/quadchat-browser-extension.zip" aria-label="Download Chrome extension" onClick={() => setIsExtensionTutorialOpen(true)}><Download size={17} aria-hidden="true" /><span>Extension</span></a>
                   <button className="symbol-action" type="button" onClick={createBrowserExtensionLink} aria-label="Generate link code"><Link size={16} aria-hidden="true" /> <span>Link code</span></button>
                   {browserExtensionCode ? <p>Enter this code in the extension within 10 minutes: <strong>{browserExtensionCode}</strong></p> : null}
                 </section>
@@ -1362,6 +1363,24 @@ export default function SettingsPage({
           </form>
         </main>
       </div>
+      {isExtensionTutorialOpen ? (
+        <Dialog ariaLabel="Browser extension installation tutorial" className="companion-tutorial" onClose={() => setIsExtensionTutorialOpen(false)}>
+          <div className="companion-tutorial-header">
+            <div><p className="developer-dashboard-eyebrow">QuadChat browser activity</p><h2>Install the extension</h2></div>
+            <button aria-label="Close tutorial" className="modal-close" onClick={() => setIsExtensionTutorialOpen(false)} type="button"><X size={18} /></button>
+          </div>
+          <ol className="extension-tutorial-steps">
+            <li>Unzip the downloaded extension file.</li>
+            <li>Open Chrome’s Extensions page and turn on Developer mode.</li>
+            <li>Choose <strong>Load unpacked</strong> and select the unzipped extension folder.</li>
+            <li>In QuadChat, generate a link code, then enter it in the extension popup.</li>
+          </ol>
+          <p>The extension only checks your active tab on supported game sites.</p>
+          <div className="companion-tutorial-actions">
+            <button className="primary-button" onClick={() => setIsExtensionTutorialOpen(false)} type="button">Done</button>
+          </div>
+        </Dialog>
+      ) : null}
       {isScheduleEditorOpen ? (
         <Dialog
           ariaLabel="Edit schedule"

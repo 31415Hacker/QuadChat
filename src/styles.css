@@ -657,6 +657,14 @@ button:disabled {
   line-height: 1.5;
 }
 
+.extension-tutorial-steps {
+  color: var(--text-secondary);
+  display: grid;
+  gap: 10px;
+  line-height: 1.5;
+  padding-left: 22px;
+}
+
 .companion-tutorial-progress {
   color: var(--text-tertiary) !important;
   font-size: 0.8rem;
