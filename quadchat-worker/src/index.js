@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { enforceWorkerRouteSession, requireWorkerSession, requireWorkerSessionRecord } from "./session-guard.js";
 import { verifyJinxMessage } from "./verify-jinx-message.js";
 import { advanceJinx, resolveJinx, countJinxMentions } from "./jinx.js";
 
@@ -534,7 +535,7 @@ async function getFirebaseJwks() {
   return keys;
 }
 
-async function verifyFirebaseIdToken(token) {
+async function verifyFirebaseIdTokenClaims(token) {
   const parts = token.split(".");
   if (parts.length !== 3) {
     throw new Error("Malformed token");
@@ -549,7 +550,7 @@ async function verifyFirebaseIdToken(token) {
   if (payload.iss !== FIREBASE_ISSUER) {
     throw new Error("Wrong issuer");
   }
-  if (!payload.exp || payload.exp * 1000 < Date.now()) {
+  if (!Number.isFinite(payload.exp) || payload.exp * 1000 <= Date.now()) {
     throw new Error("Token expired");
   }
   if (!payload.sub) {
@@ -577,7 +578,38 @@ async function verifyFirebaseIdToken(token) {
   if (!valid) {
     throw new Error("Invalid signature");
   }
-  return payload.sub;
+  return payload;
+}
+
+async function verifyFirebaseIdToken(token) {
+  return (await verifyFirebaseIdTokenClaims(token)).sub;
+}
+
+function sessionReaders(env) {
+  return {
+    readSession: async (uid, sessionId) => {
+      const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
+      const doc = await readFirestoreDoc(account, `users/${encodeURIComponent(uid)}/loginSessions`, sessionId);
+      if (!doc) return null;
+      return {
+        uid: doc.fields?.uid?.stringValue,
+        sessionId: doc.fields?.sessionId?.stringValue,
+        status: doc.fields?.status?.stringValue,
+        revoked: doc.fields?.revoked?.booleanValue
+      };
+    },
+    readProfile: async (uid) => {
+      const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
+      const doc = await readFirestoreDoc(account, "users", uid);
+      if (!doc) return null;
+      // Missing banned fields on older profiles mean not banned.
+      return { banned: doc.fields?.banned ? doc.fields.banned.booleanValue !== false : false };
+    }
+  };
+}
+
+export async function requireWorkerActiveSession(request, env) {
+  return requireWorkerSession(request, { verifyIdToken: verifyFirebaseIdTokenClaims, ...sessionReaders(env) });
 }
 
 function requireBearer(request) {
@@ -1122,6 +1154,14 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
+    try {
+      await enforceWorkerRouteSession(request, env, requireWorkerActiveSession);
+    } catch (error) {
+      const status = error.status === 401 ? 401 : 503;
+      if (status === 503) console.error("[SESSION] verification unavailable", error);
+      return json({ error: status === 401 ? "authorization_required" : "session_verification_unavailable" }, status, getCorsHeaders(request));
+    }
+
     if ((url.pathname === "/jinx" || url.pathname === "/jinx-sweep") && request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: getCorsHeaders(request) });
     }
@@ -1665,6 +1705,9 @@ export class CompanionRelay extends DurableObject {
   }
 }
 
+// Two Firestore reads per connected session at each idle check.
+const PRESENCE_SESSION_CHECK_MS = 60_000;
+
 export class PresenceServer extends DurableObject {
   constructor(state, env) {
     super(state, env);
@@ -1675,6 +1718,10 @@ export class PresenceServer extends DurableObject {
     return this.ctx.getWebSockets()
       .map((webSocket) => ({ webSocket, session: webSocket.deserializeAttachment() }))
       .filter(({ session }) => session && typeof session.userId === "string");
+  }
+
+  async verifySocketSession(session) {
+    return requireWorkerSessionRecord(session.userId, session.sessionId, sessionReaders(this.env));
   }
 
   async activeRichPresence() {
@@ -1808,6 +1855,14 @@ export class PresenceServer extends DurableObject {
   async webSocketMessage(webSocket, message) {
     const session = webSocket.deserializeAttachment();
     if (session?.userId) {
+      try {
+        await this.verifySocketSession(session);
+      } catch {
+        webSocket.serializeAttachment({});
+        try { webSocket.close(1008, "Session invalid or unavailable"); } catch {}
+        await this.handleDisconnect(webSocket, session);
+        return;
+      }
       const now = Date.now();
       const recentMessages = (session.messageTimestamps || []).filter((timestamp) => now - timestamp < 60000);
       if (recentMessages.length >= MAX_MESSAGES_PER_MINUTE) {
@@ -1816,14 +1871,17 @@ export class PresenceServer extends DurableObject {
         return;
       }
       recentMessages.push(now);
-      webSocket.serializeAttachment({ ...session, lastPing: now, messageTimestamps: recentMessages });
+      webSocket.serializeAttachment({ ...session, lastPing: now, messageTimestamps: recentMessages, sessionCheckAt: now + PRESENCE_SESSION_CHECK_MS });
       return;
     }
 
     try {
       const data = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message));
       if (data.type !== "auth" || !data.token) throw new Error("Expected auth message");
-      const userId = await verifyFirebaseIdToken(data.token);
+      const { uid: userId, sessionId } = await requireWorkerActiveSession(
+        new Request("https://presence.internal/", { headers: { Authorization: `Bearer ${data.token}` } }),
+        this.env
+      );
       const account = parseServiceAccount(this.env.FIREBASE_SERVICE_ACCOUNT_KEY);
       const callerDoc = await readFirestoreDoc(account, "users", userId);
       if (!callerDoc) throw new Error("User not found");
@@ -1832,7 +1890,9 @@ export class PresenceServer extends DurableObject {
         throw new Error("Presence connection rate limit exceeded");
       }
 
-      webSocket.serializeAttachment({ userId, lastPing: Date.now(), messageTimestamps: [] });
+      const now = Date.now();
+      webSocket.serializeAttachment({ userId, sessionId, lastPing: now, messageTimestamps: [], sessionCheckAt: now + PRESENCE_SESSION_CHECK_MS });
+      await this.ensurePresenceAlarm(now + PRESENCE_SESSION_CHECK_MS);
       await this.cancelPendingOffline(userId);
       this.broadcast({ type: "presence", userId, status: "online" });
       const onlineUsers = Array.from(new Set(this.getSessions().map(({ session: active }) => active.userId)));
@@ -1879,13 +1939,17 @@ export class PresenceServer extends DurableObject {
     }
   }
 
+  async ensurePresenceAlarm(deadline) {
+    const current = await this.ctx.storage.getAlarm();
+    if (!current || deadline < current) await this.ctx.storage.setAlarm(deadline);
+  }
+
   async cancelPendingOffline(userId) {
     const pending = (await this.ctx.storage.get("pendingOffline")) || {};
     if (pending[userId]) {
       delete pending[userId];
       if (Object.keys(pending).length === 0) {
         await this.ctx.storage.delete("pendingOffline");
-        await this.ctx.storage.deleteAlarm();
       } else {
         await this.ctx.storage.put("pendingOffline", pending);
       }
@@ -1893,6 +1957,18 @@ export class PresenceServer extends DurableObject {
   }
 
   async alarm() {
+    const checkTime = Date.now();
+    for (const { webSocket, session } of this.getSessions()) {
+      if (Number.isFinite(session.sessionCheckAt) && session.sessionCheckAt > checkTime) continue;
+      try {
+        await this.verifySocketSession(session);
+        webSocket.serializeAttachment({ ...session, sessionCheckAt: Date.now() + PRESENCE_SESSION_CHECK_MS });
+      } catch {
+        webSocket.serializeAttachment({});
+        try { webSocket.close(1008, "Session invalid or unavailable"); } catch {}
+        await this.handleDisconnect(webSocket, session);
+      }
+    }
     const pending = (await this.ctx.storage.get("pendingOffline")) || {};
     const now = Date.now();
     for (const [userId, deadline] of Object.entries(pending)) {
@@ -1907,10 +1983,12 @@ export class PresenceServer extends DurableObject {
     const remaining = Object.values(pending);
     if (remaining.length > 0) {
       await this.ctx.storage.put("pendingOffline", pending);
-      await this.ctx.storage.setAlarm(Math.min(...remaining));
     } else {
       await this.ctx.storage.delete("pendingOffline");
     }
+    const deadlines = [...remaining, ...this.getSessions().map(({ session }) =>
+      Number.isFinite(session.sessionCheckAt) ? session.sessionCheckAt : Date.now())];
+    if (deadlines.length) await this.ensurePresenceAlarm(Math.min(...deadlines));
   }
 
   broadcast(data) {

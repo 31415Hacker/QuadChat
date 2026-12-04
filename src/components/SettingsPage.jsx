@@ -20,6 +20,7 @@ import { getInitials, getProfileName } from "../utils/names.js";
 import { NOISE_MODES, NOISE_MODE_LABELS, NOISE_MODE_HINTS } from "../utils/noiseSuppression.js";
 import Dialog from "./Dialog.jsx";
 import ScheduleEditor from "./ScheduleEditor.jsx";
+import AccountSessions from "./AccountSessions.jsx";
 
 function formatAdminValue(value) {
   if (value === null || value === undefined || value === "") return "Not available";
@@ -133,6 +134,7 @@ export default function SettingsPage({
   setSettingsTab,
   isCurrentUserAdmin,
   user,
+  onSessionSignOut,
   activeName,
   settingsName,
   setSettingsName,
@@ -498,6 +500,7 @@ export default function SettingsPage({
                 <p className="settings-section-desc">
                   Manage your password and connected sign-in methods.
                 </p>
+                <AccountSessions user={user} onSignOut={onSessionSignOut} />
 
                 <section className="settings-section-box">
                   <div>

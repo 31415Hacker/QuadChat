@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
+import { requireActiveSession } from "../signup/session-guard.js";
 
 const scrypt = promisify(scryptCallback);
 const PASSWORD_OPTIONS = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
@@ -40,6 +41,7 @@ export function createCallService({ auth, store, database, rooms, makeToken, now
     } catch {
       throw failure(401, "Sign in again to access calls");
     }
+    await requireActiveSession(token, store);
     const [doc, tombstone] = await Promise.all([
       store.doc(`users/${token.uid}`).get(),
       store.doc(`deleted-users/${token.uid}`).get()

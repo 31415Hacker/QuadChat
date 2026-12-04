@@ -78,6 +78,7 @@ import {
   getFilePreview
 } from "./utils/messages.jsx";
 import { checkMessageProfanity } from "./utils/profanity.js";
+import { bootstrapFreshSession, isTransientSessionError, validateSessionUser } from "./utils/sessionBootstrap.js";
 import {
   getAuthErrorMessage,
   saveUserProfile,
@@ -175,8 +176,11 @@ function pinnedMessagePreview(message) {
 export default function App() {
   const isDashboardRoute = window.location.pathname.replace(/\/+$/, "") === "/dashboard";
   const [user, setUser] = useState(null);
+  const authFlowRef = useRef(false);
+  const syncAuthRef = useRef(() => {});
   const [sessionUserId, setSessionUserId] = useState(readSessionUserId);
   const [isAuthReady, setIsAuthReady] = useState(false);
+  const [sessionValidationPending, setSessionValidationPending] = useState(false);
   const [isProfilesReady, setIsProfilesReady] = useState(false);
   const [isInitialMessagesReady, setIsInitialMessagesReady] = useState(false);
   const [authView, setAuthView] = useState("signin");
@@ -946,7 +950,33 @@ export default function App() {
   }
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+    let active = true;
+    let generation = 0;
+    let retryTimer = null;
+    async function syncAuth(firebaseUser) {
+      const run = ++generation;
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      if (firebaseUser) {
+        try {
+          await validateSessionUser(firebaseUser, db);
+        } catch (error) {
+          if (!active || run !== generation || authFlowRef.current || auth.currentUser !== firebaseUser) return;
+          if (isTransientSessionError(error)) {
+            // Keep Firebase's identity, but do not grant app access from cache.
+            setUser(null);
+            setIsAuthReady(false);
+            setSessionValidationPending(true);
+            retryTimer = setTimeout(() => { void syncAuth(auth.currentUser); }, 5000);
+            return;
+          }
+          setSessionValidationPending(false);
+          setError("Your session is invalid or unavailable. Please sign in again.");
+          await signOutOfFirebase(auth);
+          return;
+        }
+      }
+      if (!active || run !== generation || authFlowRef.current || auth.currentUser !== firebaseUser) return;
+      setSessionValidationPending(false);
       setUser(firebaseUser);
       setIsAuthReady(true);
       setIsProfilesReady(!firebaseUser);
@@ -971,10 +1001,34 @@ export default function App() {
         clearSessionUserId();
         setSessionUserId("");
       }
+    }
+    syncAuthRef.current = syncAuth;
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      if (!authFlowRef.current) void syncAuth(firebaseUser);
     });
+    const retryOnline = () => {
+      if (retryTimer && !authFlowRef.current) void syncAuth(auth.currentUser);
+    };
+    window.addEventListener("online", retryOnline);
 
-    return unsubscribe;
+    return () => {
+      active = false;
+      generation++;
+      if (retryTimer) clearTimeout(retryTimer);
+      window.removeEventListener("online", retryOnline);
+      unsubscribe();
+    };
   }, []);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    return onSnapshot(doc(db, "users", user.uid), () => {}, (error) => {
+      if (["permission-denied", "unauthenticated", "auth/user-disabled", "auth/user-token-expired"].includes(error.code) && auth.currentUser === user) {
+        setError("Your session is no longer active. Please sign in again.");
+        void signOutOfFirebase(auth);
+      }
+    });
+  }, [user]);
 
   useEffect(() => {
     const unlockAudio = () => unlockCallAudio();
@@ -2119,6 +2173,7 @@ export default function App() {
         setError("Enter an invite code to continue.");
         return;
       }
+      authFlowRef.current = true;
       try {
         const response = await fetch("/api/signup", {
           method: "POST",
@@ -2128,10 +2183,8 @@ export default function App() {
         const result = await response.json();
         if (!response.ok) throw new Error(result.error);
         const credential = await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
-        await saveUserProfile(credential.user, cleanName);
-        writeSessionUserId(credential.user.uid);
-        setSessionUserId(credential.user.uid);
-        setUser({ ...credential.user, displayName: cleanName });
+        const sessionUser = await bootstrapFreshSession(auth, db, credential.user);
+        await saveUserProfile(sessionUser, cleanName);
         setDraftName("");
         setEmail("");
         setPassword("");
@@ -2140,6 +2193,9 @@ export default function App() {
         setError(getAuthErrorMessage(firebaseError));
         setSignupTurnstileToken("");
         setCaptchaRefreshKey((key) => key + 1);
+      } finally {
+        authFlowRef.current = false;
+        void syncAuthRef.current(auth.currentUser);
       }
       return;
     }
@@ -2148,15 +2204,18 @@ export default function App() {
 
     setError("");
 
+    authFlowRef.current = true;
     try {
       const credential = await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
-      writeSessionUserId(credential.user.uid);
-      setSessionUserId(credential.user.uid);
+      await bootstrapFreshSession(auth, db, credential.user);
       setDraftName("");
       setEmail("");
       setPassword("");
     } catch (firebaseError) {
       setError(getAuthErrorMessage(firebaseError));
+    } finally {
+      authFlowRef.current = false;
+      void syncAuthRef.current(auth.currentUser);
     }
   }
 
@@ -2194,9 +2253,21 @@ export default function App() {
   async function signInWithGoogle() {
     setError("");
 
+    authFlowRef.current = true;
     try {
       const credential = await signInWithPopup(auth, googleProvider);
-      const profileRef = doc(db, "users", credential.user.uid);
+      let sessionUser;
+      try {
+        sessionUser = await bootstrapFreshSession(auth, db, credential.user);
+      } catch (error) {
+        if (error.status !== 403) throw error;
+        setGoogleGateEmail(String(credential.user.email || "").toLowerCase());
+        setGoogleGateName(credential.user.displayName || "");
+        setGoogleGateUid(credential.user.uid);
+        setAuthView("google-gate");
+        return;
+      }
+      const profileRef = doc(db, "users", sessionUser.uid);
       const profileSnap = await getDoc(profileRef);
 
       if (!profileSnap.exists() && !appSettings.signupEnabled) {
@@ -2209,24 +2280,20 @@ export default function App() {
       }
 
       if (profileSnap.exists()) {
-        await saveUserProfile(credential.user);
-        writeSessionUserId(credential.user.uid);
-        setSessionUserId(credential.user.uid);
+        await saveUserProfile(sessionUser);
         setDraftName("");
         setEmail("");
         setPassword("");
         return;
       }
 
-      const googleEmail = String(credential.user.email || "").toLowerCase();
+      const googleEmail = String(sessionUser.email || "").toLowerCase();
       const approvedRef = doc(db, "approved-users", googleEmail);
       const approvedSnap = await getDoc(approvedRef);
 
       const approvedUid = approvedSnap.exists() ? approvedSnap.data()?.uid || "" : "";
-      if (approvedSnap.exists() && approvedUid === credential.user.uid) {
-        await saveUserProfile(credential.user);
-        writeSessionUserId(credential.user.uid);
-        setSessionUserId(credential.user.uid);
+      if (approvedSnap.exists() && approvedUid === sessionUser.uid) {
+        await saveUserProfile(sessionUser);
         setDraftName("");
         setEmail("");
         setPassword("");
@@ -2234,23 +2301,30 @@ export default function App() {
       }
 
       setGoogleGateEmail(googleEmail);
-      setGoogleGateName(credential.user.displayName || "");
-      setGoogleGateUid(credential.user.uid);
+      setGoogleGateName(sessionUser.displayName || "");
+      setGoogleGateUid(sessionUser.uid);
       await signOutOfFirebase(auth);
       setError("");
       setAuthView("google-gate");
     } catch (firebaseError) {
+      if (auth.currentUser) await signOutOfFirebase(auth);
       setError(getAuthErrorMessage(firebaseError));
+    } finally {
+      authFlowRef.current = false;
+      void syncAuthRef.current(auth.currentUser);
     }
   }
 
   async function handleGoogleGateCode(code) {
     if (!googleGateEmail || !code.trim()) return;
     setError("");
+    authFlowRef.current = true;
     try {
+      const credential = await signInWithPopup(auth, googleProvider);
+      if (credential.user.uid !== googleGateUid) throw new Error("Use the same Google account that requested access.");
       const response = await fetch("/api/google-signup", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await credential.user.getIdToken()}` },
         body: JSON.stringify({ code: code.trim(), email: googleGateEmail, uid: googleGateUid })
       });
       const result = await response.json();
@@ -2263,6 +2337,10 @@ export default function App() {
       setError("Your access was approved. Sign in with Google again to join.");
     } catch (firebaseError) {
       setError(firebaseError.message || "Invalid invite code. Try again.");
+    } finally {
+      if (auth.currentUser) await signOutOfFirebase(auth);
+      authFlowRef.current = false;
+      void syncAuthRef.current(auth.currentUser);
     }
   }
 
@@ -2439,6 +2517,19 @@ export default function App() {
       setError(getAuthErrorMessage(firebaseError));
     }
   }
+
+  const handleSessionSignOut = useCallback(async () => {
+    setIsSettingsOpen(false);
+    clearSessionUserId();
+    setSessionUserId("");
+    setUser(null);
+    setMessage("");
+    try {
+      await signOutOfFirebase(auth);
+    } catch {
+      setError("Could not complete sign out. Please sign out again.");
+    }
+  }, []);
 
   function openSettings() {
     setSettingsName(activeName || "");
@@ -3013,20 +3104,24 @@ export default function App() {
     navigator.clipboard.writeText(magicLinkUrl);
   }
 
-  function handleEmailLinkSignIn(event) {
+  async function handleEmailLinkSignIn(event) {
     event.preventDefault();
     setEmailLinkError("");
     const email = pendingEmailLinkEmail.trim();
     if (!email) return;
 
-    signInWithEmailLink(auth, email, window.location.href)
-      .then(() => {
-        window.localStorage.removeItem("emailForSignIn");
-        window.history.replaceState(null, "", window.location.pathname);
-      })
-      .catch((err) => {
-        setEmailLinkError(err.message || "Sign-in failed. Check that this email matches the one the link was generated for.");
-      });
+    authFlowRef.current = true;
+    try {
+      const credential = await signInWithEmailLink(auth, email, window.location.href);
+      await bootstrapFreshSession(auth, db, credential.user);
+      window.localStorage.removeItem("emailForSignIn");
+      window.history.replaceState(null, "", window.location.pathname);
+    } catch (err) {
+      setEmailLinkError(err.message || "Sign-in failed. Check that this email matches the one the link was generated for.");
+    } finally {
+      authFlowRef.current = false;
+      void syncAuthRef.current(auth.currentUser);
+    }
   }
 
   async function removeAccount() {
@@ -4150,7 +4245,7 @@ export default function App() {
   }, [activeChannel, sessionUserId]);
 
   if (!isAuthReady) {
-    return <AppLoadingScreen message="Checking your session…" />;
+    return <AppLoadingScreen message={sessionValidationPending ? "Waiting for a connection to verify your session…" : "Checking your session…"} />;
   }
 
   if (isDashboardRoute) {
@@ -4552,6 +4647,7 @@ export default function App() {
       {isSettingsOpen && user ? (
         <SettingsPage
           onClose={() => setIsSettingsOpen(false)}
+          onSessionSignOut={handleSessionSignOut}
           settingsTab={settingsTab}
           setSettingsTab={setSettingsTab}
           isCurrentUserAdmin={isCurrentUserAdmin}

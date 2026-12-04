@@ -3,6 +3,7 @@ import { cert, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getDatabase } from "firebase-admin/database";
+import { requireSessionRequest } from "../server/signup/session-guard.js";
 
 const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
 
@@ -85,7 +86,7 @@ function validateUpload(metadata) {
   return null;
 }
 
-export default async function handler(req, res) {
+export async function handleCloudinarySignature(req, res, { auth, store }) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
@@ -96,8 +97,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const idToken = authHeader.split("Bearer ")[1];
-    await getAuth().verifyIdToken(idToken, true);
+    await requireSessionRequest(req, auth, store);
 
     const validationError = validateUpload(parseBody(req));
     if (validationError) {
@@ -126,6 +126,12 @@ export default async function handler(req, res) {
       .status(200)
       .json({ signature, timestamp, apiKey, cloudName, uploadPreset });
   } catch (err) {
-    return res.status(500).json({ error: "Upload signature failed. Please try again." });
+    return res.status(err.status === 401 ? 401 : 500).json({
+      error: err.status === 401 ? "An active session is required." : "Upload signature failed. Please try again."
+    });
   }
+}
+
+export default function handler(req, res) {
+  return handleCloudinarySignature(req, res, { auth: getAuth(), store: getFirestore() });
 }

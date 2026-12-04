@@ -1,5 +1,6 @@
 import { cert, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
+import { requireSessionRequest } from "./session-guard.js";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getDatabase } from "firebase-admin/database";
 
@@ -31,7 +32,7 @@ async function requireAdmin(req) {
     error.status = 401;
     throw error;
   }
-  const decodedToken = await getAuth().verifyIdToken(authHeader.slice(7), true);
+  const decodedToken = await requireSessionRequest(req, getAuth(), getFirestore());
   const callerDoc = await getFirestore().doc(`users/${decodedToken.uid}`).get();
   if (!callerDoc.exists || (callerDoc.data().isAdmin !== true && callerDoc.data().isDeveloper !== true)) {
     const error = new Error("Only admins or developers can revoke invite codes.");

@@ -1,5 +1,6 @@
 import { cert, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
+import { requireSessionRequest } from "../server/signup/session-guard.js";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getDatabase } from "firebase-admin/database";
 import { RoomServiceClient } from "livekit-server-sdk";
@@ -92,7 +93,7 @@ async function fetchJson(url, options = {}) {
 async function requireDeveloper(req, app) {
   const header = req.headers.authorization;
   if (!header?.startsWith("Bearer ")) throw Object.assign(new Error("Not authenticated"), { status: 401 });
-  const token = await getAuth(app).verifyIdToken(header.slice(7), true);
+  const token = await requireSessionRequest(req, getAuth(app), getFirestore(app));
   const profile = await getFirestore(app).doc(`users/${token.uid}`).get();
   if (!profile.exists || profile.data().isDeveloper !== true) {
     throw Object.assign(new Error("Access restricted to a developer account."), { status: 403 });

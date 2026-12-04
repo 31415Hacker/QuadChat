@@ -1,7 +1,9 @@
 import { cert, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
-import { getDatabase } from "firebase-admin/database";
+import { getDatabaseWithUrl } from "firebase-admin/database";
+import { requireSessionRequest } from "../server/signup/session-guard.js";
+import { banAndRevokeSessions, clearBanAfterRevocation } from "../server/signup/ban-sessions.js";
 
 const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
 
@@ -31,7 +33,7 @@ async function requireAdmin(req) {
     throw error;
   }
 
-  const decodedToken = await getAuth().verifyIdToken(authHeader.slice(7), true);
+  const decodedToken = await requireSessionRequest(req, getAuth(), getFirestore());
   const callerDoc = await getFirestore().doc(`users/${decodedToken.uid}`).get();
   if (!callerDoc.exists || callerDoc.data().isAdmin !== true) {
     const error = new Error("Only admins can manage accounts.");
@@ -165,23 +167,15 @@ export default async function handler(req, res) {
     }
 
     if (action === "ban") {
-      await getAuth().updateUser(uid, { disabled: true });
-      await getAuth().revokeRefreshTokens(uid);
-      await getFirestore().doc(`users/${uid}`).set({
-        banned: true,
-        bannedAt: FieldValue.serverTimestamp(),
-        bannedBy: caller.uid
-      }, { merge: true });
+      await banAndRevokeSessions({
+        uid, callerUid: caller.uid, auth: getAuth(), db: getFirestore(),
+        rtdb: getDatabaseWithUrl(`https://${serviceAccount.project_id}-default-rtdb.firebaseio.com`)
+      });
       return res.status(200).json({ message: "Account banned. It can no longer sign in or register again." });
     }
 
     if (action === "unban") {
-      await getAuth().updateUser(uid, { disabled: false });
-      await getFirestore().doc(`users/${uid}`).set({
-        banned: false,
-        unbannedAt: FieldValue.serverTimestamp(),
-        unbannedBy: caller.uid
-      }, { merge: true });
+      await clearBanAfterRevocation({ uid, callerUid: caller.uid, auth: getAuth(), db: getFirestore() });
       return res.status(200).json({ message: "Account unbanned. It can sign in again." });
     }
 

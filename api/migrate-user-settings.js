@@ -1,6 +1,7 @@
 import { cert, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import { requireSessionRequest } from "../server/signup/session-guard.js";
 
 const DEFAULT_PREFERENCES = {
   theme: "dark",
@@ -33,8 +34,8 @@ export default async function handler(req, res) {
     const header = req.headers.authorization;
     if (!header?.startsWith("Bearer ")) return res.status(401).json({ error: "Not authenticated" });
     const app = getApp();
-    const token = await getAuth(app).verifyIdToken(header.slice(7), true);
     const store = getFirestore(app);
+    const token = await requireSessionRequest(req, getAuth(app), store);
     const caller = await store.doc(`users/${token.uid}`).get();
     if (!caller.exists || caller.data().isDeveloper !== true) return res.status(403).json({ error: "Developer access required." });
 
@@ -92,6 +93,6 @@ export default async function handler(req, res) {
     return res.status(200).json({ migrated, skipped, defaulted });
   } catch (error) {
     console.error("[SETTINGS-MIGRATION]", error);
-    return res.status(500).json({ error: "Could not migrate legacy account settings." });
+    return res.status(error.status || 500).json({ error: error.status ? error.message : "Could not migrate legacy account settings." });
   }
 }

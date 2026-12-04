@@ -3,6 +3,7 @@ import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getDatabase } from "firebase-admin/database";
 import crypto from "crypto";
+import { requireSessionRequest } from "./session-guard.js";
 
 const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
 
@@ -32,7 +33,7 @@ async function requireAdmin(req) {
     error.status = 401;
     throw error;
   }
-  const decodedToken = await getAuth().verifyIdToken(authHeader.slice(7), true);
+  const decodedToken = await requireSessionRequest(req, getAuth(), getFirestore());
   const callerDoc = await getFirestore().doc(`users/${decodedToken.uid}`).get();
   if (!callerDoc.exists || (callerDoc.data().isAdmin !== true && callerDoc.data().isDeveloper !== true)) {
     const error = new Error("Only admins or developers can create invite codes.");

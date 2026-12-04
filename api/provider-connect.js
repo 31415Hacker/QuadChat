@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { cert, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
+import { requireActiveSession, requireSessionRequest } from "../server/signup/session-guard.js";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getDatabase } from "firebase-admin/database";
 import { createCipheriv, createDecipheriv, createHash } from "node:crypto";
@@ -65,7 +66,7 @@ function body(req) {
 async function requireDeveloper(req, app) {
   const header = req.headers.authorization;
   if (!header?.startsWith("Bearer ")) throw Object.assign(new Error("Not authenticated"), { status: 401 });
-  const token = await getAuth(app).verifyIdToken(header.slice(7), true);
+  const token = await requireSessionRequest(req, getAuth(app), getFirestore(app));
   const profile = await getFirestore(app).doc(`users/${token.uid}`).get();
   if (!profile.exists || profile.data().isDeveloper !== true) throw Object.assign(new Error("Access restricted to a developer account."), { status: 403 });
   return token;
@@ -95,7 +96,7 @@ async function connectGithub(req, res, app) {
   const developer = await requireDeveloper(req, app);
   const { clientId } = githubConfig();
   const state = randomBytes(32).toString("base64url");
-  await getFirestore(app).doc(`dashboard-oauth-states/${state}`).set({ uid: developer.uid, provider: "github", expiresAt: Date.now() + 10 * 60 * 1000 });
+  await getFirestore(app).doc(`dashboard-oauth-states/${state}`).set({ uid: developer.uid, sessionId: developer.sessionId, provider: "github", expiresAt: Date.now() + 10 * 60 * 1000 });
   const authorize = new URL("https://github.com/login/oauth/authorize");
   authorize.searchParams.set("client_id", clientId);
   authorize.searchParams.set("redirect_uri", callbackUrl());
@@ -113,6 +114,12 @@ async function githubCallback(req, res, app) {
   const stateData = stateSnapshot.data();
   await stateRef.delete().catch(() => {});
   if (!stateSnapshot.exists || stateData.provider !== "github" || stateData.expiresAt < Date.now()) return res.redirect(302, callbackRedirect("invalid"));
+  try {
+    await requireActiveSession({ uid: stateData.uid, sessionId: stateData.sessionId }, getFirestore(app));
+  } catch (error) {
+    if (error.status === 401) return res.redirect(302, callbackRedirect("invalid"));
+    throw error;
+  }
 
   const { clientId, clientSecret } = githubConfig();
   const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {

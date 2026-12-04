@@ -1,4 +1,5 @@
 const handlers = new Map([
+  ["account-sessions", () => import("../server/signup/account-sessions.js")],
   ["create-code", () => import("../server/signup/create-code.js")],
   ["revoke-code", () => import("../server/signup/revoke-code.js")],
   ["approve-request", () => import("../server/signup/approve-request.js")],

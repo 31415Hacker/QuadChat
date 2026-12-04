@@ -1,16 +1,19 @@
 {
   "rules": {
+    // Server-only session access records. Revocation writes a permanent
+    // tombstone here before changing the corresponding Firestore record.
+    "login-session-access": { ".read": false, ".write": false },
     // -----------------------------------------------------------------
     // TYPING INDICATORS (Used in App.jsx under /typing/$channel/$uid)
     // -----------------------------------------------------------------
     "typing": {
       "$channel": {
         // DM typing lives in Firestore, where DM membership can be checked.
-        ".read": "auth != null && !$channel.beginsWith('dm_')",
+        ".read": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && !$channel.beginsWith('dm_')",
         ".indexOn": ["timestamp"],
         "$uid": {
           // Users can only update/remove their own typing status
-          ".write": "auth != null && auth.uid === $uid && !$channel.beginsWith('dm_')",
+          ".write": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && auth.uid === $uid && !$channel.beginsWith('dm_')",
           ".validate": "!newData.exists() || newData.hasChildren(['isTyping', 'timestamp'])",
           "isTyping": {
             ".validate": "newData.isBoolean()"
@@ -27,8 +30,8 @@
     // only affect that same owner's local browser session.
     "companion-actions": {
       "$uid": {
-        ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === $uid",
+        ".read": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && auth.uid === $uid",
+        ".write": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && auth.uid === $uid",
         "$commandId": {
           ".validate": "!newData.exists() || (newData.hasChildren(['action', 'createdAt', 'expiresAt']) && newData.child('action').val() === 'toggle_call_mute' && newData.child('createdAt').isNumber() && newData.child('expiresAt').isNumber())"
         }
@@ -43,10 +46,10 @@
         // Only the caller or callee can read or interact with a call object.
         // (Incoming-call detection no longer listens on the whole collection;
         // it uses per-user "call-rings" nodes below, so read stays private.)
-        ".read": "auth != null && (data.child('callerId').val() === auth.uid || data.child('calleeId').val() === auth.uid)",
+        ".read": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && (data.child('callerId').val() === auth.uid || data.child('calleeId').val() === auth.uid)",
         // Only the caller or callee can create/interact with a call object.
         // Creation is limited to the caller writing their own callerId.
-        ".write": "auth != null && (
+        ".write": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && (
           (!data.exists() && newData.child('callerId').val() === auth.uid)
           || data.child('callerId').val() === auth.uid
           || data.child('calleeId').val() === auth.uid
@@ -91,17 +94,17 @@
         },
         "candidates": {
           "caller": {
-            ".read": "auth != null && (data.parent().parent().child('callerId').val() === auth.uid || data.parent().parent().child('calleeId').val() === auth.uid)",
-            ".write": "auth != null && data.parent().parent().child('callerId').val() === auth.uid"
+            ".read": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && (data.parent().parent().child('callerId').val() === auth.uid || data.parent().parent().child('calleeId').val() === auth.uid)",
+            ".write": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && data.parent().parent().child('callerId').val() === auth.uid"
           },
           "callee": {
-            ".read": "auth != null && (data.parent().parent().child('callerId').val() === auth.uid || data.parent().parent().child('calleeId').val() === auth.uid)",
-            ".write": "auth != null && data.parent().parent().child('calleeId').val() === auth.uid"
+            ".read": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && (data.parent().parent().child('callerId').val() === auth.uid || data.parent().parent().child('calleeId').val() === auth.uid)",
+            ".write": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && data.parent().parent().child('calleeId').val() === auth.uid"
           }
         },
         "renego": {
-          ".read": "auth != null && (data.parent().child('callerId').val() === auth.uid || data.parent().child('calleeId').val() === auth.uid)",
-          ".write": "auth != null && (data.parent().child('callerId').val() === auth.uid || data.parent().child('calleeId').val() === auth.uid)"
+          ".read": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && (data.parent().child('callerId').val() === auth.uid || data.parent().child('calleeId').val() === auth.uid)",
+          ".write": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && (data.parent().child('callerId').val() === auth.uid || data.parent().child('calleeId').val() === auth.uid)"
         }
       }
     },
@@ -116,12 +119,12 @@
     "call-rings": {
       "$uid": {
         // Only the ring owner can read their own rings.
-        ".read": "auth != null && auth.uid === $uid",
+        ".read": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && auth.uid === $uid",
         // The owner can manage the collection. Callers are authorized at the
         // individual ring node below, where callerId/calleeId are present.
-        ".write": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && auth.uid === $uid",
         "$callKey": {
-          ".write": "auth != null && (
+          ".write": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && (
             auth.uid === $uid
             || (newData.child('callerId').val() === auth.uid && newData.child('calleeId').val() === $uid)
           )",
@@ -149,10 +152,10 @@
     "call-invites": {
       "$uid": {
         // Only the invitee can read their own invites.
-        ".read": "auth != null && auth.uid === $uid",
+        ".read": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && auth.uid === $uid",
         "$callKey": {
           // Recipients may only clear an invite that already exists.
-          ".write": "auth != null && auth.uid === $uid && data.exists() && !newData.exists()",
+          ".write": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && auth.uid === $uid && data.exists() && !newData.exists()",
           ".validate": "!newData.exists() || (
             newData.child('callKey').val() === $callKey
             && newData.child('inviteeId').val() === $uid
@@ -176,8 +179,8 @@
     // -----------------------------------------------------------------
     "missed-calls": {
       "$uid": {
-        ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === $uid",
+        ".read": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && auth.uid === $uid",
+        ".write": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && auth.uid === $uid",
         "$callKey": {
           ".validate": "!newData.exists() || (
             newData.child('callKey').val() === $callKey
@@ -211,10 +214,10 @@
         ".read": false,
         ".write": false,
         "participants": {
-          ".read": "auth != null && root.child('call-access').child($groupCallId).child(auth.uid).child('expiresAt').val() > now && root.child('call-directory').child($groupCallId).exists() && root.child('call-directory').child($groupCallId).child('deleting').val() !== true",
+          ".read": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && root.child('call-access').child($groupCallId).child(auth.uid).child('expiresAt').val() > now && root.child('call-directory').child($groupCallId).exists() && root.child('call-directory').child($groupCallId).child('deleting').val() !== true",
           "$uid": {
             // Removal stays allowed after lease expiry, for onDisconnect.
-            ".write": "auth != null && auth.uid === $uid && (!newData.exists() || (root.child('call-access').child($groupCallId).child(auth.uid).child('expiresAt').val() > now && root.child('call-directory').child($groupCallId).exists() && root.child('call-directory').child($groupCallId).child('deleting').val() !== true))",
+            ".write": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && auth.uid === $uid && (!newData.exists() || (root.child('call-access').child($groupCallId).child(auth.uid).child('expiresAt').val() > now && root.child('call-directory').child($groupCallId).exists() && root.child('call-directory').child($groupCallId).child('deleting').val() !== true))",
             ".validate": "newData.hasChildren(['name', 'joinedAt']) && newData.child('name').isString() && newData.child('joinedAt').isNumber()",
             "name": {},
             "joinedAt": {},
@@ -222,7 +225,7 @@
           }
         },
         "mutes": {
-          ".read": "auth != null && root.child('call-access').child($groupCallId).child(auth.uid).child('expiresAt').val() > now && root.child('call-directory').child($groupCallId).exists() && root.child('call-directory').child($groupCallId).child('deleting').val() !== true",
+          ".read": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && root.child('call-access').child($groupCallId).child(auth.uid).child('expiresAt').val() > now && root.child('call-directory').child($groupCallId).exists() && root.child('call-directory').child($groupCallId).child('deleting').val() !== true",
           ".write": false
         },
         "connections": {

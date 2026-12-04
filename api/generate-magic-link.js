@@ -1,6 +1,7 @@
 import { cert, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
+import { requireSessionRequest } from "../server/signup/session-guard.js";
 
 const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
 
@@ -21,8 +22,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const idToken = authHeader.split("Bearer ")[1];
-    const decodedToken = await getAuth().verifyIdToken(idToken, true);
+    const decodedToken = await requireSessionRequest(req, getAuth(), getFirestore());
 
     const callerDoc = await getFirestore().doc(`users/${decodedToken.uid}`).get();
     if (!callerDoc.exists || !callerDoc.data().isAdmin) {
@@ -41,6 +41,6 @@ export default async function handler(req, res) {
 
     return res.status(200).json({ url: link });
   } catch (err) {
-    return res.status(500).json({ error: "Could not generate link. Please try again." });
+    return res.status(err.status || 500).json({ error: err.status ? err.message : "Could not generate link. Please try again." });
   }
 }
