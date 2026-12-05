@@ -1,5 +1,5 @@
 Package: quadchat-background-service
-Version: 1.5.18
+Version: 1.5.21
 Section: utils
 Priority: optional
 Architecture: amd64

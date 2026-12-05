@@ -1116,7 +1116,7 @@ impl eframe::App for GamingOverlay {
 }
 
 fn run_gaming_overlay() -> Result<(), String> {
-    let options = eframe::NativeOptions { viewport: eframe::egui::ViewportBuilder::default().with_always_on_top(), ..Default::default() };
+    let options = eframe::NativeOptions { viewport: eframe::egui::ViewportBuilder::default().with_always_on_top(), ..native_options() };
     eframe::run_native("QuadChat Overlay", options, Box::new(|_| Ok(Box::new(GamingOverlay { text: String::new(), channel: "group".to_owned(), status: String::new(), contacts: Vec::new(), selected_contact: String::new() })))).map_err(|error| error.to_string())
 }
 
@@ -1168,13 +1168,24 @@ fn persistent_enabled() -> bool { std::env::var("HOME").ok().is_some_and(|home| 
 
 #[cfg(target_os = "windows")]
 fn install_persistent_relay(executable: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
     if !std::path::Path::new(executable).is_file() {
         return Err(format!("Companion executable was not found at {executable}"));
     }
     let task_name = "QuadChat Background Service";
-    let command = format!("\"{}\" --relay-companion", executable.replace('"', ""));
+    // Task Scheduler otherwise creates a visible console for this console-subsystem binary.
+    // Keep the relay itself unchanged so manual runs still expose diagnostic output.
+    let launcher = std::path::Path::new(executable).with_file_name("quadchat-relay-hidden.vbs");
+    let script = format!(
+        "Set shell = CreateObject(\"WScript.Shell\")\r\nshell.Run \"\"\"{}\"\" --relay-companion\", 0, True\r\n",
+        executable.replace('"', "\"\"")
+    );
+    std::fs::write(&launcher, script).map_err(|error| format!("Could not create background launcher: {error}"))?;
+    let command = format!("wscript.exe //B //NoLogo \"{}\"", launcher.display());
     let create = Command::new("schtasks.exe")
         .args(["/Create", "/TN", task_name, "/SC", "ONLOGON", "/TR", &command, "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|error| format!("Could not start Windows Task Scheduler: {error}"))?;
     if !create.status.success() {
@@ -1187,6 +1198,7 @@ fn install_persistent_relay(executable: &str) -> Result<(), String> {
     }
     let start = Command::new("schtasks.exe")
         .args(["/Run", "/TN", task_name])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|error| format!("Could not start the scheduled companion service: {error}"))?;
     if start.status.success() {
@@ -1203,12 +1215,31 @@ fn install_persistent_relay(executable: &str) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn remove_persistent_relay() -> Result<(), String> {
-    let status = Command::new("schtasks").args(["/Delete", "/TN", "QuadChat Background Service", "/F"]).status().map_err(|error| error.to_string())?;
-    if status.success() { Ok(()) } else { Err("schtasks could not remove QuadChat Background Service".to_owned()) }
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let _ = Command::new("schtasks.exe").args(["/End", "/TN", "QuadChat Background Service"]).creation_flags(CREATE_NO_WINDOW).output();
+    let output = Command::new("schtasks.exe").args(["/Delete", "/TN", "QuadChat Background Service", "/F"]).creation_flags(CREATE_NO_WINDOW).output().map_err(|error| error.to_string())?;
+    if output.status.success() { Ok(()) } else {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        Err(format!("Could not remove QuadChat Background Service: {}", detail.trim()))
+    }
 }
 
 #[cfg(target_os = "windows")]
-fn persistent_enabled() -> bool { Command::new("schtasks").args(["/Query", "/TN", "QuadChat Background Service"]).status().is_ok_and(|status| status.success()) }
+fn persistent_enabled() -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::sync::{Mutex, OnceLock};
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|error| error.into_inner());
+    if let Some((checked, enabled)) = *cache {
+        if checked.elapsed() < Duration::from_secs(2) { return enabled; }
+    }
+    let enabled = Command::new("schtasks.exe").args(["/Query", "/TN", "QuadChat Background Service"])
+        .creation_flags(CREATE_NO_WINDOW).output().is_ok_and(|output| output.status.success());
+    *cache = Some((Instant::now(), enabled));
+    enabled
+}
 
 fn percent_encode(value: &str) -> String {
     value.bytes().map(|byte| if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect()
@@ -1397,7 +1428,20 @@ impl eframe::App for CompanionGui {
 
 fn run_gui() -> Result<(), String> {
     let status = match credentials::load() { Ok(Some(_)) => "Paired. You can enable persistent background notifications.".to_owned(), Ok(None) => "Not paired yet.".to_owned(), Err(error) => format!("Credential-store error: {error}") };
-    eframe::run_native("QuadChat Companion", eframe::NativeOptions::default(), Box::new(|_| Ok(Box::new(CompanionGui { status, result: None, update_progress: None })))).map_err(|error| error.to_string())
+    eframe::run_native("QuadChat Companion", native_options(), Box::new(|_| Ok(Box::new(CompanionGui { status, result: None, update_progress: None })))).map_err(|error| error.to_string())
+}
+
+fn native_options() -> eframe::NativeOptions {
+    #[cfg(target_os = "windows")]
+    {
+        let mut options = eframe::NativeOptions::default();
+        options.renderer = eframe::Renderer::Wgpu;
+        options
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        eframe::NativeOptions::default()
+    }
 }
 
 fn main() {
