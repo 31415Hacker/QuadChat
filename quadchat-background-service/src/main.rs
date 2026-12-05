@@ -1167,76 +1167,77 @@ fn remove_persistent_relay() -> Result<(), String> {
 fn persistent_enabled() -> bool { std::env::var("HOME").ok().is_some_and(|home| std::path::Path::new(&format!("{home}/Library/LaunchAgents/com.quadchat.background-service.plist")).exists()) }
 
 #[cfg(target_os = "windows")]
+fn windows_startup_path() -> Result<std::path::PathBuf, String> {
+    let appdata = std::env::var_os("APPDATA").ok_or("APPDATA is not set")?;
+    Ok(std::path::PathBuf::from(appdata).join("Microsoft/Windows/Start Menu/Programs/Startup/QuadChat Background Service.vbs"))
+}
+
+#[cfg(target_os = "windows")]
+fn legacy_windows_task_exists() -> bool {
+    use std::os::windows::process::CommandExt;
+    Command::new("schtasks.exe").args(["/Query", "/TN", "QuadChat Background Service"])
+        .creation_flags(0x08000000).output().is_ok_and(|output| output.status.success())
+}
+
+#[cfg(target_os = "windows")]
 fn install_persistent_relay(executable: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
     if !std::path::Path::new(executable).is_file() {
         return Err(format!("Companion executable was not found at {executable}"));
     }
-    let task_name = "QuadChat Background Service";
-    // Task Scheduler otherwise creates a visible console for this console-subsystem binary.
-    // Keep the relay itself unchanged so manual runs still expose diagnostic output.
-    let launcher = std::path::Path::new(executable).with_file_name("quadchat-relay-hidden.vbs");
+    if legacy_windows_task_exists() {
+        return Err("An older scheduled task still exists. Disable the old persistent service first to avoid starting two relays.".to_owned());
+    }
+    let launcher = windows_startup_path()?;
     let script = format!(
-        "Set shell = CreateObject(\"WScript.Shell\")\r\nshell.Run \"\"\"{}\"\" --relay-companion\", 0, True\r\n",
+        "Set shell = CreateObject(\"WScript.Shell\")\r\nshell.Run \"\"\"{}\"\" --relay-companion\", 0, False\r\n",
         executable.replace('"', "\"\"")
     );
-    std::fs::write(&launcher, script).map_err(|error| format!("Could not create background launcher: {error}"))?;
-    let command = format!("wscript.exe //B //NoLogo \"{}\"", launcher.display());
-    let create = Command::new("schtasks.exe")
-        .args(["/Create", "/TN", task_name, "/SC", "ONLOGON", "/TR", &command, "/F"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|error| format!("Could not start Windows Task Scheduler: {error}"))?;
-    if !create.status.success() {
-        let detail = String::from_utf8_lossy(&create.stderr).trim().to_owned();
-        return Err(if detail.is_empty() {
-            "Windows Task Scheduler could not register QuadChat Background Service".to_owned()
-        } else {
-            format!("Windows Task Scheduler could not register the service: {detail}")
-        });
+    if let Some(parent) = launcher.parent() { fs::create_dir_all(parent).map_err(|error| error.to_string())?; }
+    // Windows Script Host recognizes UTF-16LE with a BOM, including non-ASCII user paths.
+    let mut script_bytes = vec![0xff, 0xfe];
+    script_bytes.extend(script.encode_utf16().flat_map(u16::to_le_bytes));
+    fs::write(&launcher, script_bytes).map_err(|error| format!("Could not create Startup entry: {error}"))?;
+    if let Err(error) = Command::new("wscript.exe").args(["//B", "//NoLogo"]).arg(&launcher).creation_flags(0x08000000).spawn() {
+        let _ = fs::remove_file(&launcher);
+        return Err(format!("Could not start the background relay: {error}"));
     }
-    let start = Command::new("schtasks.exe")
-        .args(["/Run", "/TN", task_name])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|error| format!("Could not start the scheduled companion service: {error}"))?;
-    if start.status.success() {
-        Ok(())
-    } else {
-        let detail = String::from_utf8_lossy(&start.stderr).trim().to_owned();
-        Err(if detail.is_empty() {
-            "Windows registered the service but could not start it".to_owned()
-        } else {
-            format!("Windows registered the service but could not start it: {detail}")
-        })
-    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
 fn remove_persistent_relay() -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let _ = Command::new("schtasks.exe").args(["/End", "/TN", "QuadChat Background Service"]).creation_flags(CREATE_NO_WINDOW).output();
-    let output = Command::new("schtasks.exe").args(["/Delete", "/TN", "QuadChat Background Service", "/F"]).creation_flags(CREATE_NO_WINDOW).output().map_err(|error| error.to_string())?;
-    if output.status.success() { Ok(()) } else {
-        let detail = String::from_utf8_lossy(&output.stderr);
-        Err(format!("Could not remove QuadChat Background Service: {}", detail.trim()))
+    let launcher = windows_startup_path()?;
+    if legacy_windows_task_exists() {
+        let _ = Command::new("schtasks.exe").args(["/End", "/TN", "QuadChat Background Service"]).creation_flags(0x08000000).output();
+        let output = Command::new("schtasks.exe").args(["/Delete", "/TN", "QuadChat Background Service", "/F"]).creation_flags(0x08000000).output().map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(format!("Could not remove the old scheduled task: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        }
     }
+    if launcher.exists() {
+        fs::remove_file(&launcher).map_err(|error| format!("Could not remove Startup entry: {error}"))?;
+    }
+    // Stop only relay instances of this installation, never the companion GUI.
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter \"Name='quadchat-background-service.exe'\" | Where-Object { $_.ExecutablePath -eq $env:QUADCHAT_RELAY_EXE -and $_.CommandLine -match '(?:^|\\s)--relay-companion(?:\\s|$)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction Stop }"])
+        .env("QUADCHAT_RELAY_EXE", executable)
+        .creation_flags(0x08000000).output().map_err(|error| format!("Could not stop the background relay: {error}"))?;
+    if !output.status.success() { return Err(format!("Could not stop the background relay: {}", String::from_utf8_lossy(&output.stderr).trim())); }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
 fn persistent_enabled() -> bool {
-    use std::os::windows::process::CommandExt;
     use std::sync::{Mutex, OnceLock};
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
     static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
     let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|error| error.into_inner());
     if let Some((checked, enabled)) = *cache {
         if checked.elapsed() < Duration::from_secs(2) { return enabled; }
     }
-    let enabled = Command::new("schtasks.exe").args(["/Query", "/TN", "QuadChat Background Service"])
-        .creation_flags(CREATE_NO_WINDOW).output().is_ok_and(|output| output.status.success());
+    let enabled = windows_startup_path().is_ok_and(|path| path.is_file()) || legacy_windows_task_exists();
     *cache = Some((Instant::now(), enabled));
     enabled
 }
