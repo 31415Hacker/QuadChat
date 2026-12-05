@@ -1320,7 +1320,10 @@ fn check_for_companion_update(sender: &mpsc::Sender<GuiTaskEvent>) -> Result<Str
     report_update_progress(sender, format!("Downloading version {available}…"), Some(0.0));
     let mut response = client.get(&asset.browser_download_url).send().map_err(|error| format!("Could not download the update: {error}"))?.error_for_status().map_err(|error| format!("Could not download the update: {error}"))?;
     let total_bytes = response.content_length();
-    let installer = std::env::temp_dir().join(asset_name);
+    let download_id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_err(|error| error.to_string())?.as_nanos();
+    let download_dir = std::env::temp_dir().join(format!("quadchat-update-{}-{download_id}", std::process::id()));
+    fs::create_dir(&download_dir).map_err(|error| format!("Could not prepare the update: {error}"))?;
+    let installer = download_dir.join(asset_name);
     let mut file = fs::File::create(&installer).map_err(|error| format!("Could not save the update: {error}"))?;
     let mut buffer = [0_u8; 64 * 1024];
     let mut downloaded = 0_u64;
@@ -1342,6 +1345,8 @@ fn check_for_companion_update(sender: &mpsc::Sender<GuiTaskEvent>) -> Result<Str
         }
     }
     file.flush().map_err(|error| format!("Could not save the update: {error}"))?;
+    // Windows cannot execute an installer while our download handle is still open.
+    drop(file);
     report_update_progress(sender, "Download complete. Starting update…", Some(1.0));
     let status = launch_companion_installer(&installer)?;
     Ok(format!("Version {available}: {status}"))
