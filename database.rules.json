@@ -47,13 +47,17 @@
         // (Incoming-call detection no longer listens on the whole collection;
         // it uses per-user "call-rings" nodes below, so read stays private.)
         ".read": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && (data.child('callerId').val() === auth.uid || data.child('calleeId').val() === auth.uid)",
-        // Only the caller or callee can create/interact with a call object.
-        // Creation is limited to the caller writing their own callerId.
+        // Parent writes are limited to creation and deletion. Existing call
+        // fields are authorized below so parent grants cannot override the
+        // caller/callee candidate restrictions.
         ".write": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && (
-          (!data.exists() && newData.child('callerId').val() === auth.uid)
-          || data.child('callerId').val() === auth.uid
-          || data.child('calleeId').val() === auth.uid
+          (!data.exists() && newData.child('callerId').val() === auth.uid && newData.child('calleeId').isString() && !newData.child('candidates').exists() && !newData.child('renego').exists())
+          || (!newData.exists() && (data.child('callerId').val() === auth.uid || data.child('calleeId').val() === auth.uid))
         )",
+        "$field": {
+          ".write": "auth != null && auth.token.sessionId != null && auth.token.sessionId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('uid').val() === auth.uid && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('sessionId').val() === auth.token.sessionId && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('status').val() === 'active' && root.child('login-session-access').child(auth.uid).child(auth.token.sessionId).child('revoked').val() === false && data.parent().exists() && (data.parent().child('callerId').val() === auth.uid || data.parent().child('calleeId').val() === auth.uid) && ($field === 'status' || $field === 'reconnectingUid' || $field === 'reconnectingAt' || $field === 'answer' || $field === 'callerMuted' || $field === 'calleeMuted' || $field === 'screenShareActive' || $field === 'screenShareRequest')",
+          ".validate": "($field === 'callerName' || $field === 'calleeName' || $field === 'status' || $field === 'reconnectingUid') ? newData.isString() : ($field === 'startedAt' || $field === 'reconnectingAt') ? newData.isNumber() : ($field === 'offer' || $field === 'answer') ? (newData.hasChildren(['type', 'sdp']) && newData.child('type').isString() && newData.child('sdp').isString()) : ($field === 'callerMuted' || $field === 'calleeMuted') ? newData.isBoolean() : $field === 'screenShareActive' ? (newData.isBoolean() || (newData.hasChildren(['name']) && newData.child('name').isString())) : $field === 'screenShareRequest' ? (newData.hasChildren(['uid', 'name']) && newData.child('uid').isString() && newData.child('name').isString()) : false"
+        },
 
         // Caller/callee identities are locked after creation so they can't be rewritten
         "callerId": {
@@ -61,36 +65,6 @@
         },
         "calleeId": {
           ".validate": "!data.exists() || newData.val() === data.val()"
-        },
-        "callerName": {
-          ".validate": "newData.isString()"
-        },
-        "calleeName": {
-          ".validate": "newData.isString()"
-        },
-        "status": {
-          ".validate": "newData.isString()"
-        },
-        "startedAt": {
-          ".validate": "newData.isNumber()"
-        },
-        "offer": {
-          ".validate": "newData.hasChildren(['type', 'sdp']) && newData.child('type').isString() && newData.child('sdp').isString()"
-        },
-        "answer": {
-          ".validate": "newData.hasChildren(['type', 'sdp']) && newData.child('type').isString() && newData.child('sdp').isString()"
-        },
-        "callerMuted": {
-          ".validate": "newData.isBoolean()"
-        },
-        "calleeMuted": {
-          ".validate": "newData.isBoolean()"
-        },
-        "screenShareActive": {
-          ".validate": "newData.isBoolean() || (newData.hasChildren(['name']) && newData.child('name').isString())"
-        },
-        "screenShareRequest": {
-          ".validate": "!newData.exists() || (newData.hasChildren(['uid', 'name']) && newData.child('uid').isString() && newData.child('name').isString())"
         },
         "candidates": {
           "caller": {

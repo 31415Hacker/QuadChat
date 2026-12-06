@@ -56,13 +56,13 @@ service cloud.firestore {
     }
 
     function isNotMuted() {
+      let profile = currentUserDoc().data;
       return signedIn() && (
-        !currentUserExists() ||
-        !("muted" in currentUserDoc().data) ||
-        currentUserDoc().data.muted != true ||
-        ("mutedUntil" in currentUserDoc().data &&
-         currentUserDoc().data.mutedUntil is timestamp &&
-         currentUserDoc().data.mutedUntil < request.time)
+        !("muted" in profile) ||
+        profile.muted != true ||
+        ("mutedUntil" in profile &&
+         profile.mutedUntil is timestamp &&
+         profile.mutedUntil < request.time)
       );
     }
 
@@ -179,8 +179,8 @@ service cloud.firestore {
         && (!isDmChannel(channel) || isDmParticipant(channel));
 
       allow update: if signedIn()
-        && currentUserExists()
         && isNotMuted()
+        && (!isDmChannel(channel) || isDmParticipant(channel))
         && (
           (
             request.auth.uid == resource.data.userId
@@ -198,35 +198,39 @@ service cloud.firestore {
           )
           || (
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(["rsvps"])
-            && (!("rsvps" in request.resource.data)
-                || request.resource.data.rsvps
-                    .diff("rsvps" in resource.data ? resource.data.rsvps : {})
-                    .affectedKeys()
-                    .hasOnly([request.auth.uid]))
+            && ("rsvps" in request.resource.data)
+            && request.resource.data.rsvps is map
+            && request.resource.data.rsvps
+                     .diff("rsvps" in resource.data ? resource.data.rsvps : {})
+                     .affectedKeys()
+                     .hasOnly([request.auth.uid])
           )
           || (
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(["reactions"])
-            && (!("reactions" in request.resource.data)
-                || request.resource.data.reactions
-                    .diff("reactions" in resource.data ? resource.data.reactions : {})
-                    .affectedKeys()
-                    .hasOnly([request.auth.uid]))
+            && ("reactions" in request.resource.data)
+            && request.resource.data.reactions is map
+            && request.resource.data.reactions
+                     .diff("reactions" in resource.data ? resource.data.reactions : {})
+                     .affectedKeys()
+                     .hasOnly([request.auth.uid])
           )
           || (
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(["pollVotes"])
-            && (!("pollVotes" in request.resource.data)
-                || request.resource.data.pollVotes
-                    .diff("pollVotes" in resource.data ? resource.data.pollVotes : {})
-                    .affectedKeys()
-                    .hasOnly([request.auth.uid]))
+            && ("pollVotes" in request.resource.data)
+            && request.resource.data.pollVotes is map
+            && request.resource.data.pollVotes
+                     .diff("pollVotes" in resource.data ? resource.data.pollVotes : {})
+                     .affectedKeys()
+                     .hasOnly([request.auth.uid])
           )
           || (
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(["pollCustomVotes"])
-            && (!("pollCustomVotes" in request.resource.data)
-                || request.resource.data.pollCustomVotes
-                    .diff("pollCustomVotes" in resource.data ? resource.data.pollCustomVotes : {})
-                    .affectedKeys()
-                    .hasOnly([request.auth.uid]))
+            && ("pollCustomVotes" in request.resource.data)
+            && request.resource.data.pollCustomVotes is map
+            && request.resource.data.pollCustomVotes
+                     .diff("pollCustomVotes" in resource.data ? resource.data.pollCustomVotes : {})
+                     .affectedKeys()
+                     .hasOnly([request.auth.uid])
           )
           || (
             (isAdmin() || isDeveloper())
@@ -240,6 +244,7 @@ service cloud.firestore {
         );
 
       allow delete: if signedIn()
+        && (!isDmChannel(channel) || isDmParticipant(channel))
         && (resource.data.userId == request.auth.uid || isAdmin());
     }
 
