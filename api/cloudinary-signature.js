@@ -146,7 +146,10 @@ export async function handleCloudinarySignature(req, res, { auth, store }) {
         const formats = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", avif: "image/avif",
           mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", mp3: "audio/mpeg", ogg: "audio/ogg", wav: "audio/wav", m4a: "audio/mp4" };
         let mimeType = resourceType === "raw" ? "application/octet-stream" : formats[String(metadata.format || "").toLowerCase()];
-        if (resourceType === "video" && metadata.audio && !metadata.video && metadata.format === "webm") mimeType = "audio/webm";
+        // Cloudinary uses resource_type "video" for audio and may omit stream
+        // details from its Admin API response. A WebM uploaded for a voice
+        // message is still a verified WebM asset even without metadata.audio.
+        if (pending.kind === "voice" && resourceType === "video" && metadata.format === "webm") mimeType = "audio/webm";
         if (!mimeType || (pending.kind === "voice" && !mimeType.startsWith("audio/"))) return res.status(400).json({ error: "Uploaded file format is not allowed." });
         verifiedAssetId = body.intentId;
         const asset = resourceType === "raw" || !format ? publicId : `${publicId}.${format}`;

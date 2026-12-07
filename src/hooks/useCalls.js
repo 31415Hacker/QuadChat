@@ -761,7 +761,7 @@ export function useCalls({
     cleanupCall();
   }
 
-  async function createPeerConnection(callNodeRefVal, isCaller) {
+  async function createPeerConnection(callNodeRefVal, isCaller, waitForCallCreation = false) {
     const pc = new RTCPeerConnection(rtcConfig);
     peerRef.current = pc;
     let renegotiating = false;
@@ -771,13 +771,24 @@ export function useCalls({
     let initialDescriptionPending = true;
     pc.__initialDescriptionSet = () => { initialDescriptionPending = false; };
 
+    let candidatesReady = !waitForCallCreation;
+    const pendingCandidates = [];
+    const sendCandidate = (candidate) => {
+      const candidateRef = push(rtdbRef(rtdb, `calls/${callNodeRefVal.key}/candidates/${isCaller ? "caller" : "callee"}`));
+      set(candidateRef, candidate).catch((error) => console.error("[CALL-ICE] candidate write failed:", error));
+    };
+    pc.__callCreated = () => {
+      candidatesReady = true;
+      pendingCandidates.splice(0).forEach(sendCandidate);
+    };
     pc.onicecandidate = (e) => {
       if (e.candidate && callNodeRefVal) {
         if (import.meta.env.DEV) {
           console.log(`[CALL-ICE] sending ${isCaller ? "caller" : "callee"} candidate`);
         }
-        const candidateRef = rtdbRef(rtdb, `calls/${callNodeRefVal.key}/candidates/${isCaller ? "caller" : "callee"}/${Date.now()}`);
-        set(candidateRef, e.candidate.toJSON());
+        const candidate = e.candidate.toJSON();
+        if (candidatesReady) sendCandidate(candidate);
+        else pendingCandidates.push(candidate);
       }
     };
 
@@ -963,10 +974,9 @@ export function useCalls({
       const callRef = push(rtdbRef(rtdb, "calls"));
       callNodeRef.current = callRef;
       isCallerRef.current = true;
-       onDisconnect(callRef).update({ status: "reconnecting", reconnectingUid: sessionUserId, reconnectingAt: Date.now() });
       console.log(`[CALL-START] callRef key=${callRef.key}`);
 
-      const pc = await createPeerConnection(callRef, true);
+      const pc = await createPeerConnection(callRef, true, true);
 
       const offer = applyOpusBitrate(await pc.createOffer(), OPUS_BITRATE);
       await pc.setLocalDescription(offer);
@@ -982,6 +992,9 @@ export function useCalls({
         startedAt: Date.now(),
         offer: { type: offer.type, sdp: offer.sdp }
       });
+      pc.__callCreated();
+      onDisconnect(callRef).update({ status: "reconnecting", reconnectingUid: sessionUserId, reconnectingAt: Date.now() })
+        .catch((error) => console.error("[CALL-START] disconnect registration failed:", error));
       console.log("[CALL-START] call data written to RTDB");
 
       await set(rtdbRef(rtdb, `call-rings/${calleeId}/${callRef.key}`), {
@@ -1151,6 +1164,7 @@ export function useCalls({
     } catch (e) {
       console.error("[CALL-START] error:", e);
       cleanupCall();
+      onCallError?.(e?.message || "Could not start the private call.");
     } finally {
       startCallLockRef.current = false;
     }
@@ -1870,6 +1884,7 @@ export function useCalls({
     } catch (e) {
       console.error("[GROUP-CALL] join error:", e);
       cleanupGroupCall();
+      onCallError?.(e?.message || "Could not join the group call.");
       throw e;
     }
   }

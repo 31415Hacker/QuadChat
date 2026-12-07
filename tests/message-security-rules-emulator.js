@@ -50,6 +50,8 @@ for (const field of ["reactions", "rsvps", "pollVotes", "pollCustomVotes"]) {
   }, "eve");
   assert.equal(outsider.status, 403, `${field}: outsider update`);
 }
+const earlyCandidate = await realtime("calls/test/candidates/caller/early", "PUT", { candidate: "early" }, "alice");
+assert.equal(earlyCandidate.ok, false, "candidates must wait for the call record");
 const created = await realtime("calls/test", "PUT", {
   callerId: "alice", calleeId: "bob", callerName: "Alice", calleeName: "Bob",
   status: "calling", startedAt: Date.now(), offer: { type: "offer", sdp: "test" }

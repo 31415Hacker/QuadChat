@@ -654,7 +654,7 @@ export default function App() {
     pushInAppNotification,
     notificationsEnabled,
     notificationPermission,
-    onCallError: (msg) => setSettingsMessage(msg),
+    onCallError: (msg) => { setSettingsMessage(msg); setError(msg); },
     onScreenShareConflict: requestScreenShare,
     isVoiceMuted,
     voiceMutedUntil: currentProfile?.voiceMutedUntil,

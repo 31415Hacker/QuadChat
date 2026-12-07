@@ -60,3 +60,28 @@ test("verified upload binds the owner and checks stored Cloudinary metadata", as
     globalThis.fetch = originalFetch;
   }
 });
+
+test("accepts an audio WebM when Cloudinary omits audio stream details", async () => {
+  Object.assign(process.env, { VITE_CLOUDINARY_CLOUD_NAME: "cloud", VITE_CLOUDINARY_UPLOAD_PRESET: "preset", CLOUDINARY_API_KEY: "key", CLOUDINARY_API_SECRET: "secret" });
+  const request = { method: "POST", headers: { authorization: "Bearer token" },
+    body: { workerVerified: true, kind: "voice", fileName: "Voice message.webm", fileType: "audio/webm", fileSize: 10 } };
+  const signed = response();
+  await handleCloudinarySignature(request, signed, { auth, store });
+  const publicId = signed.body.publicId;
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      public_id: publicId, type: "authenticated", resource_type: "video", version: 456, format: "webm", bytes: 100
+    }), { status: 200 });
+    const delivered = response();
+    await handleCloudinarySignature({ ...request, body: {
+      action: "delivery", intentId: signed.body.intentId, publicId, version: 456,
+      resourceType: "video", format: "webm",
+      uploadSignature: crypto.createHash("sha1").update(`public_id=${publicId}&version=456secret`).digest("hex")
+    } }, delivered, { auth, store });
+    assert.equal(delivered.code, 200);
+    assert.equal(records.get(`verified-uploads/${signed.body.intentId}`).mimeType, "audio/webm");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
