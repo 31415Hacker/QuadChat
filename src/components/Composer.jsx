@@ -45,6 +45,7 @@ export default function Composer({
   startRecording,
   recordingDuration,
   isSending,
+  queueFull,
   message,
   onChange,
   handleComposerPaste,
@@ -525,19 +526,7 @@ export default function Composer({
           type="submit"
           aria-label={editingMessage ? "Save edits" : "Send message"}
           title={editingMessage ? "Save edits" : "Send message"}
-          disabled={
-            editingMessage
-              ? !message.trim()
-              : ((!message.trim() &&
-                  pendingFiles.length === 0 &&
-                  !isRecording &&
-                  !isRecordingPaused) ||
-                  !activeName ||
-                  isSending ||
-                  !sessionUserId ||
-                  (!isCurrentUserAdmin && isProfileMuted(currentProfile)) ||
-                  !canPostInActiveChannel)
-          }
+          disabled={queueFull}
         >
           {editingMessage ? <CheckCheck size={20} /> : <Send size={20} />}
         </button>

@@ -2205,9 +2205,6 @@ button.magic-link-url {
   font-size: 0.78rem;
   margin: 8px 0;
   padding: 5px 14px;
-  position: sticky;
-  top: 4px;
-  z-index: 1;
 }
 
 .message-meta {

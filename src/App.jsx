@@ -81,6 +81,7 @@ import {
 import { checkMessageProfanity } from "./utils/profanity.js";
 import { createMessageWithFallback, isTransientWorkerError, mutateMessageWithFallback, requestWorkerMessage, workerMessagesEnabled } from "./utils/workerMessage.js";
 import { completePendingMessage, mergeInitialMessages } from "./utils/optimisticMessages.js";
+import { createMessageQueue, MESSAGE_QUEUE_LIMIT, MESSAGE_QUEUE_WARNING } from "./utils/messageQueue.js";
 import { signOutCurrentSession } from "./utils/accountSessions.js";
 import { bootstrapFreshSession, isTransientSessionError, validateSessionUser } from "./utils/sessionBootstrap.js";
 import {
@@ -203,6 +204,30 @@ export default function App() {
   const [message, setMessage] = useState("");
   const [pendingFiles, setPendingFiles] = useState([]);
   const [messages, setMessages] = useState([]);
+  const [queuedMessages, setQueuedMessages] = useState(0);
+  const [queueWarning, setQueueWarning] = useState(false);
+  const queueWarningTimer = useRef(null);
+  const messageQueue = useRef(null);
+  if (!messageQueue.current) {
+    messageQueue.current = createMessageQueue((count) => setQueuedMessages(count));
+  }
+
+  function showQueueWarning() {
+    setQueueWarning(true);
+    clearTimeout(queueWarningTimer.current);
+    queueWarningTimer.current = setTimeout(() => setQueueWarning(false), 10000);
+  }
+
+  function reserveMessage() {
+    const release = messageQueue.current.acquire();
+    if (!release) showQueueWarning();
+    return release;
+  }
+
+  useEffect(() => () => clearTimeout(queueWarningTimer.current), []);
+  useEffect(() => {
+    if (queuedMessages === MESSAGE_QUEUE_LIMIT) showQueueWarning();
+  }, [queuedMessages]);
   const [pinnedMessages, setPinnedMessages] = useState([]);
   const [profiles, setProfiles] = useState({});
   const [companionConnectedUserIds, setCompanionConnectedUserIds] = useState(() => new Set());
@@ -3554,7 +3579,8 @@ export default function App() {
       return;
     }
 
-    setIsSending(true);
+    const release = reserveMessage();
+    if (!release) return;
     setError("");
     const messageRef = doc(messagesRef(activeChannel));
     const optimisticChannel = activeChannel;
@@ -3594,7 +3620,7 @@ export default function App() {
           : firebaseError.message
       );
     } finally {
-      setIsSending(false);
+      release();
     }
   }
 
@@ -4056,13 +4082,15 @@ export default function App() {
       return;
     }
 
-    setIsSending(true);
     setError("");
     const messageRef = doc(messagesRef(activeChannel));
     const optimisticChannel = activeChannel;
     const commandName = cleanMessage.split(/\s+/)[0]?.toLowerCase();
     const isCommand = ["?mute", "?unmute", "?mute-v", "?mute-vt", "?warn", "?unwarn", "?purge", "?admin", "?developer"].includes(commandName);
     const optimisticAlready = !isCommand;
+    const release = reserveMessage();
+    if (!release) return;
+    if (isCommand) setIsSending(true);
     if (optimisticAlready) {
       setMessages((prev) => [...prev, {
         id: messageRef.id, userId: sessionUserId, ...(cleanMessage ? { text: cleanMessage } : {}),
@@ -4070,6 +4098,20 @@ export default function App() {
         ...(hasAttachments ? { attachments: pendingFiles.map(({ file }) => ({ name: file.name, type: file.type || "application/octet-stream" })) } : {}),
         createdAt: Timestamp.now(), pending: true, pendingChannel: optimisticChannel
       }]);
+      setMessage("");
+      setReplyTo(null);
+      setPendingFiles([]);
+      pendingFiles.forEach((pendingFile) => {
+        if (pendingFile.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
+      });
+      clearTimeout(typingTimeoutRef.current);
+      if (sessionUserId && activeChannel) {
+        if (isDmChannelId(activeChannel)) {
+          deleteDoc(doc(db, "dms", activeChannel, "typing", sessionUserId)).catch(() => {});
+        } else {
+          remove(rtdbRef(rtdb, `typing/${activeChannel}/${sessionUserId}`)).catch(() => {});
+        }
+      }
     }
 
     try {
@@ -4148,25 +4190,27 @@ export default function App() {
         }
       }
 
-      setMessage("");
-      clearTimeout(typingTimeoutRef.current);
-      if (sessionUserId && activeChannel) {
+      if (isCommand) setMessage("");
+      if (isCommand) clearTimeout(typingTimeoutRef.current);
+      if (isCommand && sessionUserId && activeChannel) {
         if (isDmChannelId(activeChannel)) {
           deleteDoc(doc(db, "dms", activeChannel, "typing", sessionUserId)).catch(() => {});
         } else {
           remove(rtdbRef(rtdb, `typing/${activeChannel}/${sessionUserId}`)).catch(() => {});
         }
       }
-      setReplyTo(null);
-      setPendingFiles((currentFiles) => {
-        currentFiles.forEach((pendingFile) => {
-          if (pendingFile.previewUrl) {
-            URL.revokeObjectURL(pendingFile.previewUrl);
-          }
-        });
+      if (isCommand) {
+        setReplyTo(null);
+        setPendingFiles((currentFiles) => {
+          currentFiles.forEach((pendingFile) => {
+            if (pendingFile.previewUrl) {
+              URL.revokeObjectURL(pendingFile.previewUrl);
+            }
+          });
 
-        return [];
-      });
+          return [];
+        });
+      }
     } catch (firebaseError) {
       if (optimisticAlready) setMessages((prev) => prev.filter((item) => item.id !== messageRef.id));
       console.error("QuadChat message write failed:", firebaseError);
@@ -4176,7 +4220,8 @@ export default function App() {
           : firebaseError.message
       );
     } finally {
-      setIsSending(false);
+      if (isCommand) setIsSending(false);
+      release();
     }
   }
 
@@ -4350,8 +4395,16 @@ export default function App() {
 
   async function createPoll({ question, options, maxChoices, allowCustom }) {
     if (!sessionUserId || options.length < 2 || options.length > 20) return;
-    await addMessageWithOptimisticState({ type: "poll", pollQuestion: question, pollOptions: options, pollMaxChoices: Math.min(maxChoices, options.length), pollAllowCustom: allowCustom, pollVotes: {}, pollCustomVotes: {}, userId: sessionUserId });
+    const release = reserveMessage();
+    if (!release) return;
     setShowPollModal(false);
+    try {
+      await addMessageWithOptimisticState({ type: "poll", pollQuestion: question, pollOptions: options, pollMaxChoices: Math.min(maxChoices, options.length), pollAllowCustom: allowCustom, pollVotes: {}, pollCustomVotes: {}, userId: sessionUserId });
+    } catch (error) {
+      setError(error.message || "Could not send poll.");
+    } finally {
+      release();
+    }
   }
 
   const handlePollVote = useCallback(async (poll, optionIndex) => {
@@ -4489,6 +4542,7 @@ export default function App() {
            setDoNotDisturb={setDoNotDisturb}
             />
 
+            {queueWarning ? <div className="error-banner" role="alert">{MESSAGE_QUEUE_WARNING}</div> : null}
             {error ? (
               <div className="error-banner" role="alert">
                 <AlertCircle size={16} className="banner-icon" />
@@ -4738,6 +4792,7 @@ export default function App() {
               startRecording={startRecording}
               recordingDuration={recordingDuration}
               isSending={isSending}
+              queueFull={queuedMessages >= MESSAGE_QUEUE_LIMIT}
               message={message}
               onChange={handleComposerChange}
               handleComposerPaste={handleComposerPaste}
@@ -4913,12 +4968,18 @@ export default function App() {
         sessionUserId={sessionUserId}
         onCreateCall={createCallStable}
         onSend={async () => {
-          await addMessageWithOptimisticState({
-            ...gamingPostCard,
-            userId: sessionUserId
-          });
+          const release = reserveMessage();
+          if (!release) throw new Error(MESSAGE_QUEUE_WARNING);
+          const post = gamingPostCard;
           setShowGamingPost(false);
           setGamingPostCard(null);
+          try {
+            await addMessageWithOptimisticState({ ...post, userId: sessionUserId });
+          } catch (error) {
+            setError(error.message || "Could not send gaming post.");
+          } finally {
+            release();
+          }
         }}
       />
       <ToastContainer toasts={inAppToasts} onOpen={openToast} onDismiss={dismissToast} />
