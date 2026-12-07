@@ -2225,6 +2225,34 @@ button.magic-link-url {
   color: var(--text-accent);
 }
 
+.message-sending {
+  align-items: center;
+  color: #aeb6c1;
+  display: inline-flex;
+  opacity: 0;
+  animation: message-sending-show 0s 100ms forwards;
+}
+
+.message-sending svg {
+  animation: app-loading-spin 0.8s linear infinite;
+}
+
+@keyframes message-sending-show {
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-sending svg { animation: none; }
+}
+
+.message-actions[hidden] {
+  display: none;
+}
+
+.message-file-link--pending {
+  opacity: 0.7;
+}
+
 .message p {
   line-height: 1.55;
   margin: 0;

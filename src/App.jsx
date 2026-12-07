@@ -80,6 +80,7 @@ import {
 } from "./utils/messages.jsx";
 import { checkMessageProfanity } from "./utils/profanity.js";
 import { createMessageWithFallback, isTransientWorkerError, mutateMessageWithFallback, requestWorkerMessage, workerMessagesEnabled } from "./utils/workerMessage.js";
+import { completePendingMessage, mergeInitialMessages } from "./utils/optimisticMessages.js";
 import { signOutCurrentSession } from "./utils/accountSessions.js";
 import { bootstrapFreshSession, isTransientSessionError, validateSessionUser } from "./utils/sessionBootstrap.js";
 import {
@@ -1612,7 +1613,7 @@ export default function App() {
         ...messageDoc.data()
       }));
 
-      setMessages(msgs);
+      setMessages((previous) => mergeInitialMessages(msgs, previous, activeChannel));
       setIsInitialMessagesReady(true);
       if (jumpTargetId) {
         highlightTargetRef.current = jumpTargetId;
@@ -1662,7 +1663,7 @@ export default function App() {
                     : next;
                 }
                 const next = prev.slice();
-                next[existingIndex] = { ...next[existingIndex], ...msg, pending: false };
+                next[existingIndex] = { ...next[existingIndex], ...msg, pending: change.doc.metadata.hasPendingWrites };
                 return next;
               });
               if (change.type === "added") {
@@ -1711,7 +1712,7 @@ export default function App() {
                     : next;
                 }
                 const next = prev.slice();
-                next[existingIndex] = { ...next[existingIndex], ...msg, pending: false };
+                next[existingIndex] = { ...next[existingIndex], ...msg, pending: change.doc.metadata.hasPendingWrites };
                 return next;
               });
             } else if (change.type === "modified") {
@@ -1723,7 +1724,7 @@ export default function App() {
                 const idx = prev.findIndex((m) => m.id === msg.id);
                 if (idx === -1) return prev;
                 const next = prev.slice();
-                next[idx] = { ...next[idx], ...msg, pending: false };
+                next[idx] = { ...next[idx], ...msg, pending: change.doc.metadata.hasPendingWrites };
                 return next;
               });
             } else if (change.type === "removed") {
@@ -3555,6 +3556,12 @@ export default function App() {
 
     setIsSending(true);
     setError("");
+    const messageRef = doc(messagesRef(activeChannel));
+    const optimisticChannel = activeChannel;
+    setMessages((prev) => [...prev, {
+      id: messageRef.id, userId: sessionUserId, isFile: true, fileName: "Voice message.webm",
+      fileType: "audio/webm", duration, createdAt: Timestamp.now(), pending: true, pendingChannel: optimisticChannel
+    }]);
 
     try {
       let uploaded;
@@ -3577,8 +3584,9 @@ export default function App() {
         fileType: "audio/webm",
         duration,
         userId: sessionUserId
-      }, { voiceAssetId: assetId });
+      }, { voiceAssetId: assetId, messageRef, optimisticAlready: true });
     } catch (firebaseError) {
+      setMessages((prev) => prev.filter((item) => item.id !== messageRef.id));
       console.error("QuadChat audio upload failed:", firebaseError);
       setError(
         firebaseError.code === "permission-denied"
@@ -3897,15 +3905,15 @@ export default function App() {
     }
   }, [user, activeChannel]);
 
-  async function addMessageWithOptimisticState(data, { assetIds, voiceAssetId } = {}) {
-    const messageRef = doc(messagesRef(activeChannel));
+  async function addMessageWithOptimisticState(data, { assetIds, voiceAssetId, messageRef = doc(messagesRef(activeChannel)), optimisticAlready = false } = {}) {
     const optimisticMessage = {
       id: messageRef.id,
       ...data,
       createdAt: Timestamp.now(),
-      pending: true
+      pending: true,
+      pendingChannel: activeChannel
     };
-    setMessages((prev) => [...prev, optimisticMessage]);
+    if (!optimisticAlready) setMessages((prev) => [...prev, optimisticMessage]);
 
     try {
       const workerBody = voiceAssetId
@@ -3948,6 +3956,7 @@ export default function App() {
             : workerBody?.action === "createPoll" ? existing.type === "poll" && existing.pollQuestion === data.pollQuestion
               : workerBody?.action === "createGamingPost" && existing.type === "game_session_card" && existing.title === data.title)
       });
+      setMessages((prev) => completePendingMessage(prev, messageRef.id, data));
       return messageRef.id;
     } catch (error) {
       setMessages((prev) => prev.filter((message) => message.id !== messageRef.id));
@@ -4049,15 +4058,30 @@ export default function App() {
 
     setIsSending(true);
     setError("");
+    const messageRef = doc(messagesRef(activeChannel));
+    const optimisticChannel = activeChannel;
+    const commandName = cleanMessage.split(/\s+/)[0]?.toLowerCase();
+    const isCommand = ["?mute", "?unmute", "?mute-v", "?mute-vt", "?warn", "?unwarn", "?purge", "?admin", "?developer"].includes(commandName);
+    const optimisticAlready = !isCommand;
+    if (optimisticAlready) {
+      setMessages((prev) => [...prev, {
+        id: messageRef.id, userId: sessionUserId, ...(cleanMessage ? { text: cleanMessage } : {}),
+        ...(replyTo ? { replyTo } : {}),
+        ...(hasAttachments ? { attachments: pendingFiles.map(({ file }) => ({ name: file.name, type: file.type || "application/octet-stream" })) } : {}),
+        createdAt: Timestamp.now(), pending: true, pendingChannel: optimisticChannel
+      }]);
+    }
 
     try {
       const commandResult = await runAdminCommand(cleanMessage);
 
       if (commandResult?.handled) {
+        if (optimisticAlready) setMessages((prev) => prev.filter((item) => item.id !== messageRef.id));
         return;
       }
 
       if (!isCurrentUserAdmin && isProfileMuted(currentProfile)) {
+        if (optimisticAlready) setMessages((prev) => prev.filter((item) => item.id !== messageRef.id));
         setError(muteLabel || "You are muted.");
         return;
       }
@@ -4109,7 +4133,7 @@ export default function App() {
             : {}),
           ...(attachmentCount > 0 ? { attachments: uploadedAttachments } : {}),
           userId: sessionUserId
-        }, { assetIds: uploadedAssetIds });
+        }, { assetIds: uploadedAssetIds, messageRef, optimisticAlready });
         if (messageText) void notifyJinxMessage(activeChannel, messageId);
         if (isDmChannelId(activeChannel)) {
           const targetUserId = dmPartnerId(activeChannel, sessionUserId);
@@ -4144,6 +4168,7 @@ export default function App() {
         return [];
       });
     } catch (firebaseError) {
+      if (optimisticAlready) setMessages((prev) => prev.filter((item) => item.id !== messageRef.id));
       console.error("QuadChat message write failed:", firebaseError);
       setError(
         firebaseError.code === "permission-denied"

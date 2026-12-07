@@ -5,6 +5,7 @@ import {
   Image,
   Info,
   Lightbulb,
+  LoaderCircle,
   Megaphone,
   MessageCircle,
   Pin,
@@ -144,8 +145,11 @@ const MessageItem = memo(function MessageItem({
           {formatTime(item.createdAt)}
           {item.edited ? <span className="edited-tag"> · edited</span> : null}
         </span>
+        {item.pending ? <span className="message-sending" role="status" aria-label="Sending message" title="Sending">
+          <LoaderCircle size={14} aria-hidden="true" />
+        </span> : null}
       </div>
-      <div className="message-actions" ref={reactionPickerRef}>
+      <div className="message-actions" ref={reactionPickerRef} hidden={item.pending}>
         <button
           aria-expanded={isMenuOpen}
           aria-label="Message options"
@@ -286,8 +290,13 @@ const MessageItem = memo(function MessageItem({
       ) : null}
       {Array.isArray(item.attachments) && item.attachments.length > 0 ? (
         <div className="message-attachments">
-          {item.attachments.map((attachment) =>
-            attachment && getFileKind(attachment) === "image" ? (
+          {item.attachments.map((attachment, index) =>
+            item.pending ? (
+              <span className="message-file-link message-file-link--pending" key={`${attachment?.name || "file"}-${index}`}>
+                <FileText size={18} aria-hidden="true" />
+                <span>{attachment?.name || "Attachment"}</span>
+              </span>
+            ) : attachment && getFileKind(attachment) === "image" ? (
               <button
                 className="message-image-link message-preview-button"
                 key={attachment.path || attachment.url}
@@ -338,7 +347,9 @@ const MessageItem = memo(function MessageItem({
           )}
         </div>
       ) : null}
-      {item.isFile ? (
+      {item.pending && item.isFile ? (
+        <span className="message-file-link message-file-link--pending"><Mic size={18} aria-hidden="true" />{item.fileName || "Voice message"}</span>
+      ) : item.isFile ? (
         typeof item.fileType === "string" && item.fileType.startsWith("video/") ? (
           <video
             controls
