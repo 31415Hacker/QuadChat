@@ -2934,13 +2934,49 @@ button.message-document-preview {
 }
 
 .composer-row textarea {
+  background: transparent;
+  caret-color: var(--text-primary);
+  color: transparent;
   display: block;
+  font: inherit;
   line-height: 1.45;
   max-height: 116px;
   min-height: 48px;
   overflow-y: auto;
   resize: none;
   width: 100%;
+}
+
+.composer-highlight {
+  background: var(--bg-surface);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-sizing: border-box;
+  color: var(--text-primary);
+  font: inherit;
+  inset: 0;
+  line-height: 1.45;
+  overflow: hidden;
+  overflow-wrap: break-word;
+  padding: 12px 13px;
+  pointer-events: none;
+  position: absolute;
+  white-space: pre-wrap;
+}
+
+.composer-row textarea {
+  position: relative;
+}
+
+.composer-markdown-bold, .composer-markdown-italic,
+.composer-markdown-code, .composer-markdown-strike,
+.composer-markdown-link {
+  color: var(--accent-blue);
+}
+
+@media (forced-colors: active) {
+  .composer-highlight { display: none; }
+  .composer-row textarea { color: CanvasText; background: Canvas; }
 }
 
 .mention-suggestions {

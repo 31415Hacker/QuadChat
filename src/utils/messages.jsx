@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import { VIDEO_EXT_REGEX } from "../constants.js";
 import { getProfileName, normalizeName, splitTrailingPunctuation } from "./names.js";
+import { tokenizeMarkdown } from "./markdown.js";
 
 export function safeUrl(str) {
   if (typeof str !== "string" || !str.trim()) return "";
@@ -47,7 +48,7 @@ export function renderMessageText(
     )
   );
 
-  return String(text || "").split(/(\s+)/).map((part, index) => {
+  const renderPlain = (plain) => plain.split(/(\s+)/).map((part, index) => {
     if (part.startsWith("@")) {
       const mention = normalizeName(part);
       const isMention =
@@ -89,6 +90,14 @@ export function renderMessageText(
     }
 
     return part;
+  });
+  return tokenizeMarkdown(String(text)).map((token, index) => {
+    if (token.type === "text") return <Fragment key={index}>{renderPlain(token.raw)}</Fragment>;
+    if (token.type === "code") return <code key={index}>{token.content}</code>;
+    if (token.type === "link") return <a key={index} href={safeUrl(token.url)} target="_blank" rel="noopener noreferrer">{token.content}</a>;
+    if (token.type === "bold") return <strong key={index}>{renderPlain(token.content)}</strong>;
+    if (token.type === "italic") return <em key={index}>{renderPlain(token.content)}</em>;
+    return <del key={index}>{renderPlain(token.content)}</del>;
   });
 }
 

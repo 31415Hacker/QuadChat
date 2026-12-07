@@ -21,6 +21,7 @@ import { getReplyPreview } from "../utils/messages.jsx";
 import { getInitials, getProfileName } from "../utils/names.js";
 import { formatDuration } from "../utils/format.js";
 import { MAX_MESSAGE_CHARS } from "../constants.js";
+import { tokenizeMarkdown } from "../utils/markdown.js";
 import Dialog from "./Dialog.jsx";
 import { GiphyFetch } from "@giphy/js-fetch-api";
 
@@ -77,6 +78,7 @@ export default function Composer({
   const [gifResults, setGifResults] = useState([]);
   const [mention, setMention] = useState(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const highlightRef = useRef(null);
 
   useEffect(() => {
     const el = composerInputRef.current;
@@ -473,6 +475,12 @@ export default function Composer({
           </div>
         ) : (
           <div className="composer-input-wrap">
+            <div className="composer-highlight" aria-hidden="true" ref={highlightRef}>
+              {tokenizeMarkdown(message).map((token, index) => (
+                <span key={index} className={token.type === "text" ? undefined : `composer-markdown-${token.type}`}>{token.raw}</span>
+              ))}
+              {"\n"}
+            </div>
             <textarea
               ref={composerInputRef}
               disabled={currentProfile?.jinxMuted === true}
@@ -480,6 +488,12 @@ export default function Composer({
               value={message}
               onChange={handleChange}
               onPaste={handleComposerPaste}
+              onScroll={(event) => {
+                if (highlightRef.current) {
+                  highlightRef.current.scrollTop = event.currentTarget.scrollTop;
+                  highlightRef.current.scrollLeft = event.currentTarget.scrollLeft;
+                }
+              }}
               onKeyDown={handleKeyDown}
               onKeyUp={handleKeyUp}
               onMouseUp={refreshMention}
