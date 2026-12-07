@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { initializeApp } from "firebase-admin/app";
 import { createCallService } from "../server/calls/service.js";
 
@@ -57,7 +58,24 @@ test("Cloudinary signing requires a valid active session", async () => {
   const valid = response();
   await handleCloudinarySignature(request, valid, dependencies(identity, active));
   assert.equal(valid.code, 200);
-  assert.match(valid.body.signature, /^[a-f0-9]{40}$/);
+  assert.equal(valid.body.type, "authenticated");
+  assert.equal(valid.body.signature, crypto.createHash("sha1").update(`timestamp=${valid.body.timestamp}&type=authenticated&upload_preset=presetsecret`).digest("hex"));
+});
+
+test("Cloudinary delivery requires a genuine upload response and active session", async () => {
+  Object.assign(process.env, { VITE_CLOUDINARY_CLOUD_NAME: "cloud", VITE_CLOUDINARY_UPLOAD_PRESET: "preset", CLOUDINARY_API_KEY: "key", CLOUDINARY_API_SECRET: "secret" });
+  const uploadSignature = crypto.createHash("sha1").update("public_id=folder/photo&version=123secret").digest("hex");
+  const deliveryRequest = { ...request, body: { action: "delivery", publicId: "folder/photo", version: 123, resourceType: "image", format: "jpg", uploadSignature } };
+  const res = response();
+  await handleCloudinarySignature(deliveryRequest, res, dependencies(identity, active));
+  const signature = crypto.createHash("sha1").update("folder/photo.jpgsecret").digest("base64url").slice(0, 8);
+  assert.equal(res.body.url, `https://res.cloudinary.com/cloud/image/authenticated/s--${signature}--/v123/folder/photo.jpg`);
+  const forged = response();
+  await handleCloudinarySignature({ ...deliveryRequest, body: { ...deliveryRequest.body, publicId: "other" } }, forged, dependencies(identity, active));
+  assert.equal(forged.code, 400);
+  const revoked = response();
+  await handleCloudinarySignature(deliveryRequest, revoked, dependencies(identity, null));
+  assert.equal(revoked.code, 401);
 });
 
 test("LiveKit signing requires a valid active session", async () => {

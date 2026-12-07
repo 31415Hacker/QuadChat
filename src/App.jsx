@@ -22,6 +22,7 @@ import {
   doc,
   endAt,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   limitToLast,
@@ -78,6 +79,7 @@ import {
   getFilePreview
 } from "./utils/messages.jsx";
 import { checkMessageProfanity } from "./utils/profanity.js";
+import { createMessageWithFallback, isTransientWorkerError, mutateMessageWithFallback, requestWorkerMessage, workerMessagesEnabled } from "./utils/workerMessage.js";
 import { signOutCurrentSession } from "./utils/accountSessions.js";
 import { bootstrapFreshSession, isTransientSessionError, validateSessionUser } from "./utils/sessionBootstrap.js";
 import {
@@ -145,6 +147,15 @@ function AppLoadingScreen({ message }) {
 function richPresenceApiUrl(path) {
   const workerUrl = import.meta.env.VITE_PRESENCE_WORKER_URL || "";
   return `${workerUrl.replace(/^wss:/, "https:").replace(/^ws:/, "http:").replace(/\/$/, "")}${path}`;
+}
+
+async function workerMessageMutation(payload, fallback) {
+  return mutateMessageWithFallback(async () => {
+    const user = auth.currentUser;
+    if (!user) throw new Error("Sign in to continue.");
+    await requestWorkerMessage({ url: richPresenceApiUrl("/messages"), user, payload });
+  }, fallback, { enabled: workerMessagesEnabled(import.meta.env) && Boolean(import.meta.env.VITE_PRESENCE_WORKER_URL) &&
+    import.meta.env.VITE_USE_FIREBASE_EMULATORS !== "true" });
 }
 
 function pinnedMessagePreview(message) {
@@ -3546,19 +3557,27 @@ export default function App() {
     setError("");
 
     try {
-      const url = await uploadToCloudinary(file, "voice");
+      let uploaded;
+      try {
+        uploaded = workerMessagesEnabled(import.meta.env)
+          ? await uploadToCloudinary(file, "voice", { workerVerified: true })
+          : { url: await uploadToCloudinary(file, "voice"), assetId: null };
+      } catch (error) {
+        if (!isTransientWorkerError(error)) throw error;
+        uploaded = { url: await uploadToCloudinary(file, "voice"), assetId: null };
+      }
+      const { url, assetId } = uploaded;
       if (isDmChannelId(activeChannel)) {
         await updateDmMetadata("🎤 Voice message");
       }
-      await addDoc(messagesRef(activeChannel), {
+      await addMessageWithOptimisticState({
         text: url,
         isFile: true,
         fileName: "Voice message.webm",
         fileType: "audio/webm",
         duration,
-        userId: sessionUserId,
-        createdAt: serverTimestamp()
-      });
+        userId: sessionUserId
+      }, { voiceAssetId: assetId });
     } catch (firebaseError) {
       console.error("QuadChat audio upload failed:", firebaseError);
       setError(
@@ -3728,18 +3747,15 @@ export default function App() {
   const handleRsvp = useCallback(async (messageId, status, customText) => {
     if (!sessionUserId || !activeChannel || !messageId) return;
     const ref = doc(db, "messages", activeChannel, "messages", messageId);
-    if (!status) {
-      await updateDoc(ref, { [`rsvps.${sessionUserId}`]: deleteField() });
-      return;
-    }
-    await updateDoc(ref, {
+    const update = !status ? { [`rsvps.${sessionUserId}`]: deleteField() } : {
       [`rsvps.${sessionUserId}`]: {
         name: activeName,
         status,
         customText: customText || "",
         updatedAt: serverTimestamp()
       }
-    });
+    };
+    await workerMessageMutation({ action: "rsvp", channel: activeChannel, messageId, status: status || null, customText: customText || "" }, () => updateDoc(ref, update));
   }, [sessionUserId, activeChannel, activeName]);
 
   const handleToggleReaction = useCallback(async (item, emoji) => {
@@ -3747,12 +3763,12 @@ export default function App() {
     const messageRef = doc(db, "messages", activeChannel, "messages", item.id);
     const current = item.reactions?.[sessionUserId];
     try {
-      await updateDoc(
+      await workerMessageMutation({ action: "reaction", channel: activeChannel, messageId: item.id, emoji, selected: current !== emoji }, () => updateDoc(
         messageRef,
         current === emoji
           ? { [`reactions.${sessionUserId}`]: deleteField() }
           : { [`reactions.${sessionUserId}`]: emoji }
-      );
+      ));
     } catch {
       // reactions are best-effort; no user-facing error needed
     }
@@ -3761,9 +3777,9 @@ export default function App() {
   const handleTogglePin = useCallback(async (item) => {
     if (!isCurrentUserAdmin || !sessionUserId || !activeChannel || !item?.id) return;
     try {
-      await updateDoc(doc(db, "messages", activeChannel, "messages", item.id), item.pinned
+      await workerMessageMutation({ action: "pin", channel: activeChannel, messageId: item.id, pinned: !item.pinned }, () => updateDoc(doc(db, "messages", activeChannel, "messages", item.id), item.pinned
         ? { pinned: false, pinnedBy: deleteField(), pinnedByName: deleteField(), pinnedAt: deleteField() }
-        : { pinned: true, pinnedBy: sessionUserId, pinnedByName: activeName, pinnedAt: serverTimestamp() });
+        : { pinned: true, pinnedBy: sessionUserId, pinnedByName: activeName, pinnedAt: serverTimestamp() }));
     } catch (firebaseError) {
       setError(firebaseError.message);
     }
@@ -3777,7 +3793,7 @@ export default function App() {
     if (!confirmed) return;
 
     try {
-      await deleteDoc(doc(db, "messages", activeChannel, "messages", messageId));
+      await workerMessageMutation({ action: "delete", channel: activeChannel, messageId }, () => deleteDoc(doc(db, "messages", activeChannel, "messages", messageId)));
       setMessages((prev) => prev.filter((m) => m.id !== messageId));
     } catch (firebaseError) {
       setError(firebaseError.message);
@@ -3881,7 +3897,7 @@ export default function App() {
     }
   }, [user, activeChannel]);
 
-  async function addMessageWithOptimisticState(data) {
+  async function addMessageWithOptimisticState(data, { assetIds, voiceAssetId } = {}) {
     const messageRef = doc(messagesRef(activeChannel));
     const optimisticMessage = {
       id: messageRef.id,
@@ -3892,9 +3908,45 @@ export default function App() {
     setMessages((prev) => [...prev, optimisticMessage]);
 
     try {
-      await setDoc(messageRef, {
-        ...data,
-        createdAt: serverTimestamp()
+      const workerBody = voiceAssetId
+        ? { action: "createVoice", assetId: voiceAssetId }
+        : assetIds?.length === data.attachments?.length && assetIds?.every(Boolean)
+          ? { action: "createAttachments", assetIds, ...(data.text ? { text: data.text } : {}), ...(data.replyTo?.id ? { replyId: data.replyTo.id } : {}) }
+        : data.type === "poll"
+        ? { action: "createPoll", question: data.pollQuestion, options: data.pollOptions, maxChoices: data.pollMaxChoices, allowCustom: data.pollAllowCustom }
+        : data.type === "game_session_card"
+          ? { action: "createGamingPost", title: data.title, note: data.note, tableData: data.tableData, groupCallKey: data.groupCallKey, groupCallTitle: data.groupCallTitle, groupCallIsProtected: data.groupCallIsProtected }
+          : typeof data.text === "string" && !data.attachments && !data.adminCommand
+            ? { action: "create", text: data.text, ...(data.replyTo?.id ? { replyId: data.replyTo.id } : {}) }
+            : null;
+      await createMessageWithFallback({
+        enabled: workerMessagesEnabled(import.meta.env) && Boolean(import.meta.env.VITE_PRESENCE_WORKER_URL) &&
+          import.meta.env.VITE_USE_FIREBASE_EMULATORS !== "true",
+        supported: Boolean(workerBody),
+        attemptWorker: async () => {
+          if (!user) throw new Error("Sign in to continue.");
+          await requestWorkerMessage({ url: richPresenceApiUrl("/messages"), user,
+            payload: { ...workerBody, channel: activeChannel, messageId: messageRef.id } });
+        },
+        fallback: async () => {
+          if (!isCurrentUserAdmin && typeof data.text === "string" && !data.adminCommand && !data.isFile) {
+            const moderation = await checkMessageProfanity(user, data.text, activeChannel, true);
+            if (moderation?.flagged) throw new Error(moderation.muted
+              ? "That message was blocked and your account was auto-muted."
+              : "That message was blocked by moderation.");
+          }
+          await setDoc(messageRef, { ...data, createdAt: serverTimestamp() });
+        },
+        readExisting: async () => {
+          const snapshot = await getDocFromServer(messageRef);
+          return snapshot.exists() ? snapshot.data() : null;
+        },
+        matchesExisting: (existing) => existing.userId === sessionUserId &&
+          (workerBody?.action === "create" ? existing.text === data.text
+            : workerBody?.action === "createVoice" ? existing.isFile === true && existing.text === data.text
+              : workerBody?.action === "createAttachments" ? Array.isArray(existing.attachments) && existing.attachments.length === data.attachments.length && existing.attachments.every((item, index) => item.url === data.attachments[index].url)
+            : workerBody?.action === "createPoll" ? existing.type === "poll" && existing.pollQuestion === data.pollQuestion
+              : workerBody?.action === "createGamingPost" && existing.type === "game_session_card" && existing.title === data.title)
       });
       return messageRef.id;
     } catch (error) {
@@ -3956,14 +4008,14 @@ export default function App() {
             return;
           }
         }
-        await updateDoc(
+        await workerMessageMutation({ action: "edit", channel: activeChannel, messageId: editingMessage.id, text: cleanEdit }, () => updateDoc(
           doc(db, "messages", activeChannel, "messages", editingMessage.id),
           {
             text: cleanEdit,
             edited: true,
             editedAt: serverTimestamp()
           }
-        );
+        ));
       } catch (firebaseError) {
         setError(
           firebaseError.code === "permission-denied"
@@ -4010,23 +4062,20 @@ export default function App() {
         return;
       }
 
-      if (!isCurrentUserAdmin && cleanMessage) {
-          const moderation = await checkMessageProfanity(user, cleanMessage, activeChannel, true);
-          if (moderation?.flagged) {
-            setError(
-              moderation.reason === "spam" || moderation.reason === "duplicate"
-                ? `🚫 That message was blocked because you ${moderation.reason === "duplicate" ? "repeated the same message too many times" : "sent messages too quickly"}. You've been auto-muted for ${moderation.muteDurationLabel || "24 hours"}. Only an admin can unmute you.`
-                : moderation.muted
-              ? `🚫 That message was blocked by the swear filter. You've been auto-muted for 24 hours. Only an admin can unmute you.${moderation.words?.[0] ? ` (caught: "${moderation.words[0]}")` : ""}`
-              : "🚫 That message was blocked by the swear filter."
-          );
-          return;
-        }
-      }
-
       const uploadedAttachments = [];
+      const uploadedAssetIds = [];
       for (const pendingFile of pendingFiles) {
-        const url = await uploadToCloudinary(pendingFile.file);
+        let uploaded;
+        try {
+          uploaded = workerMessagesEnabled(import.meta.env)
+            ? await uploadToCloudinary(pendingFile.file, "message", { workerVerified: true })
+            : { url: await uploadToCloudinary(pendingFile.file), assetId: null };
+        } catch (error) {
+          if (!isTransientWorkerError(error)) throw error;
+          uploaded = { url: await uploadToCloudinary(pendingFile.file), assetId: null };
+        }
+        const { url, assetId } = uploaded;
+        uploadedAssetIds.push(assetId);
         uploadedAttachments.push({
           url,
           name: pendingFile.file.name,
@@ -4060,7 +4109,7 @@ export default function App() {
             : {}),
           ...(attachmentCount > 0 ? { attachments: uploadedAttachments } : {}),
           userId: sessionUserId
-        });
+        }, { assetIds: uploadedAssetIds });
         if (messageText) void notifyJinxMessage(activeChannel, messageId);
         if (isDmChannelId(activeChannel)) {
           const targetUserId = dmPartnerId(activeChannel, sessionUserId);
@@ -4282,12 +4331,12 @@ export default function App() {
 
   const handlePollVote = useCallback(async (poll, optionIndex) => {
     if (typeof optionIndex === "string" && optionIndex.startsWith("custom:")) {
-      await updateDoc(doc(db, "messages", activeChannel, "messages", poll.id), { [`pollCustomVotes.${sessionUserId}`]: optionIndex.slice(7) });
+      await workerMessageMutation({ action: "customVote", channel: activeChannel, messageId: poll.id, text: optionIndex.slice(7) }, () => updateDoc(doc(db, "messages", activeChannel, "messages", poll.id), { [`pollCustomVotes.${sessionUserId}`]: optionIndex.slice(7) }));
       return;
     }
     const current = Array.isArray(poll.pollVotes?.[sessionUserId]) ? poll.pollVotes[sessionUserId] : [];
     const next = current.includes(optionIndex) ? current.filter((value) => value !== optionIndex) : [...current, optionIndex].slice(-(poll.pollMaxChoices || 1));
-    await updateDoc(doc(db, "messages", activeChannel, "messages", poll.id), { [`pollVotes.${sessionUserId}`]: next });
+    await workerMessageMutation({ action: "vote", channel: activeChannel, messageId: poll.id, optionIndex, choices: next }, () => updateDoc(doc(db, "messages", activeChannel, "messages", poll.id), { [`pollVotes.${sessionUserId}`]: next }));
   }, [activeChannel, sessionUserId]);
 
   if (!isAuthReady) {

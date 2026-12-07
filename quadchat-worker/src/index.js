@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { enforceWorkerRouteSession, requireWorkerSession, requireWorkerSessionRecord } from "./session-guard.js";
 import { verifyJinxMessage } from "./verify-jinx-message.js";
 import { advanceJinx, resolveJinx, countJinxMentions } from "./jinx.js";
+import { routeTextMessage } from "./message-service.js";
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const FIREBASE_SERVER_SCOPES = [
@@ -354,7 +355,7 @@ export function getSpamMuteEscalation(level) {
   };
 }
 
-async function handleModerate(request, env) {
+async function handleModerate(request, env, strict = false) {
   const corsHeaders = getCorsHeaders(request);
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: corsHeaders });
@@ -398,6 +399,7 @@ async function handleModerate(request, env) {
   } catch (err) {
     console.error("[MODERATION] Firebase service account unavailable, failing open:", err?.message || err);
   }
+  if (strict && !account) return json({ error: "moderation_unavailable" }, 503, corsHeaders);
 
   let isAdmin = false;
   let spamMessageLimit = 3;
@@ -425,6 +427,7 @@ async function handleModerate(request, env) {
       if (spamLevelHasExpired(callerData, spamMuteLevelResetHours)) spamMuteLevel = 0;
     } catch (err) {
       console.error("[MODERATION] failed to read moderation settings:", err?.message || err);
+      if (strict) return json({ error: "moderation_unavailable" }, 503, corsHeaders);
     }
   }
 
@@ -443,6 +446,7 @@ async function handleModerate(request, env) {
       var spamReason = result.reason;
     } catch (err) {
       console.error("[SPAM] rate check skipped, failing open:", err?.message || err);
+      if (strict) return json({ error: "moderation_unavailable" }, 503, corsHeaders);
     }
     if (isSpam) {
       const escalation = getSpamMuteEscalation(spamMuteLevel);
@@ -460,12 +464,14 @@ async function handleModerate(request, env) {
         }, 200, corsHeaders);
       } catch (err) {
         console.error("[SPAM] failed to record incident or mute user, failing open:", err?.message || err);
+        if (strict) return json({ error: "moderation_unavailable" }, 503, corsHeaders);
         return json({ flagged: false, words: [] }, 200, corsHeaders);
       }
     }
   }
 
   const words = await checkProfanity(text);
+  if (strict && !words) return json({ error: "moderation_unavailable" }, 503, corsHeaders);
   if (!words || words.length === 0) {
     return json({ flagged: false, words: [] }, 200, corsHeaders);
   }
@@ -485,6 +491,7 @@ async function handleModerate(request, env) {
     await commitFirestoreWrites(account, writes);
   } catch (err) {
     console.error("[PROFANITY] failed to record message or mute user, failing open:", err?.message || err);
+    if (strict) return json({ error: "moderation_unavailable" }, 503, corsHeaders);
     return json({ flagged: false, words: [] }, 200, corsHeaders);
   }
 
@@ -1153,6 +1160,61 @@ async function updateLastOnline(env, userId) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+
+    if (url.pathname === "/messages") {
+      const headers = getCorsHeaders(request);
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
+      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, headers);
+      try {
+        const identity = await requireWorkerActiveSession(request, env);
+        if (Number(request.headers.get("Content-Length") || 0) > 16384) return json({ error: "Request too large" }, 413, headers);
+        const reader = request.body?.getReader();
+        if (!reader) return json({ error: "Invalid request" }, 400, headers);
+        let size = 0;
+        const parts = [];
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > 16384) {
+            await reader.cancel();
+            return json({ error: "Request too large" }, 413, headers);
+          }
+          parts.push(value);
+        }
+        const bytes = new Uint8Array(size);
+        let offset = 0;
+        for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
+        let body;
+        try { body = JSON.parse(new TextDecoder().decode(bytes)); }
+        catch { return json({ error: "Invalid request" }, 400, headers); }
+        const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
+        const result = await routeTextMessage(body, identity, {
+          readDocument: (collection, id) => readFirestoreDoc(account, collection, id),
+          documentName: (collection, id) => `${databasePath(account)}/documents/${collection}/${id}`,
+          commit: (writes) => commitFirestoreWrites(account, writes),
+          moderate: async (text, channel, checkSpam) => {
+            const moderationRequest = new Request(request.url, {
+              method: "POST",
+              headers: { Authorization: request.headers.get("Authorization"), "Content-Type": "application/json" },
+              body: JSON.stringify({ text, channel, checkSpam })
+            });
+            const response = await handleModerate(moderationRequest, env, true);
+            return response.ok ? response.json() : null;
+          }
+        });
+        return json(result, 200, headers);
+      } catch (error) {
+        const status = error.publicMessage ? error.status
+          : error.status === 401 ? 401
+          : error.status === 409 || error.status === 412 || error.firestoreStatus === "FAILED_PRECONDITION" ? 409
+          : 503;
+        if (status >= 500) console.error("[MESSAGES] request failed", error);
+        return json({ error: error.publicMessage ? error.message : status === 401
+          ? "An active session is required." : status === 409
+            ? "Message or permissions changed. Try again." : "Message service unavailable." }, status, headers);
+      }
+    }
 
     try {
       await enforceWorkerRouteSession(request, env, requireWorkerActiveSession);

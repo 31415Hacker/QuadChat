@@ -97,13 +97,9 @@ export async function handleCloudinarySignature(req, res, { auth, store }) {
   }
 
   try {
-    await requireSessionRequest(req, auth, store);
+    const identity = await requireSessionRequest(req, auth, store);
 
-    const validationError = validateUpload(parseBody(req));
-    if (validationError) {
-      return res.status(400).json({ error: validationError });
-    }
-
+    const body = parseBody(req);
     const cloudName = process.env.VITE_CLOUDINARY_CLOUD_NAME;
     const uploadPreset = process.env.VITE_CLOUDINARY_UPLOAD_PRESET;
     const apiKey = process.env.CLOUDINARY_API_KEY;
@@ -113,8 +109,77 @@ export async function handleCloudinarySignature(req, res, { auth, store }) {
       return res.status(500).json({ error: "Cloudinary env vars not configured" });
     }
 
+    if (body.action === "delivery") {
+      const { publicId, version, resourceType, format, uploadSignature } = body;
+      if (typeof publicId !== "string" || !/^[A-Za-z0-9_./-]{1,512}$/.test(publicId) ||
+          publicId.split("/").some((part) => !part || part === "." || part === "..") ||
+          !Number.isSafeInteger(version) || version <= 0 ||
+          !["image", "video", "raw"].includes(resourceType) ||
+          (format !== undefined && (typeof format !== "string" || !/^[A-Za-z0-9]{1,16}$/.test(format))) ||
+          typeof uploadSignature !== "string" || !/^[a-f0-9]{40}$/i.test(uploadSignature)) {
+        return res.status(400).json({ error: "Invalid upload response." });
+      }
+      const expected = crypto.createHash("sha1").update(`public_id=${publicId}&version=${version}${apiSecret}`).digest();
+      if (!crypto.timingSafeEqual(expected, Buffer.from(uploadSignature, "hex"))) {
+        return res.status(400).json({ error: "Invalid upload response." });
+      }
+      let verifiedAssetId;
+      if (body.intentId !== undefined) {
+        if (typeof body.intentId !== "string" || !/^[a-f0-9-]{36}$/.test(body.intentId)) return res.status(400).json({ error: "Invalid upload intent." });
+        const intentRef = store.doc(`upload-intents/${body.intentId}`);
+        const intent = await intentRef.get();
+        const pending = intent.data();
+        if (!intent.exists || pending.uid !== identity.uid || pending.publicId !== publicId || pending.expiresAt < Date.now()) {
+          return res.status(403).json({ error: "Upload intent is invalid or expired." });
+        }
+        const metadataResponse = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/resources/${resourceType}/authenticated/${encodeURIComponent(publicId)}`, {
+          headers: { Authorization: `Basic ${Buffer.from(`${apiKey}:${apiSecret}`).toString("base64")}` },
+          redirect: "error"
+        });
+        if (!metadataResponse.ok) return res.status(503).json({ error: "Upload verification unavailable." });
+        const metadata = await metadataResponse.json();
+        if (metadata.public_id !== publicId || metadata.type !== "authenticated" || metadata.resource_type !== resourceType ||
+            metadata.version !== version || (metadata.format || undefined) !== format ||
+            !Number.isSafeInteger(metadata.bytes) || metadata.bytes <= 0 || metadata.bytes > MAX_MESSAGE_BYTES) {
+          return res.status(400).json({ error: "Uploaded file metadata is invalid." });
+        }
+        const formats = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", avif: "image/avif",
+          mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", mp3: "audio/mpeg", ogg: "audio/ogg", wav: "audio/wav", m4a: "audio/mp4" };
+        let mimeType = resourceType === "raw" ? "application/octet-stream" : formats[String(metadata.format || "").toLowerCase()];
+        if (resourceType === "video" && metadata.audio && !metadata.video && metadata.format === "webm") mimeType = "audio/webm";
+        if (!mimeType || (pending.kind === "voice" && !mimeType.startsWith("audio/"))) return res.status(400).json({ error: "Uploaded file format is not allowed." });
+        verifiedAssetId = body.intentId;
+        const asset = resourceType === "raw" || !format ? publicId : `${publicId}.${format}`;
+        const signature = crypto.createHash("sha1").update(asset + apiSecret).digest("base64url").slice(0, 8);
+        const url = `https://res.cloudinary.com/${encodeURIComponent(cloudName)}/${resourceType}/authenticated/s--${signature}--/v${version}/${asset}`;
+        await store.doc(`verified-uploads/${verifiedAssetId}`).set({
+          uid: identity.uid, verified: true, url, name: pending.name, mimeType, bytes: metadata.bytes,
+          ...(Number.isFinite(metadata.duration) && metadata.duration >= 0 ? { duration: metadata.duration } : {})
+        });
+        return res.status(200).json({ url, assetId: verifiedAssetId });
+      }
+      const asset = resourceType === "raw" || !format ? publicId : `${publicId}.${format}`;
+      const path = `v${version}/${asset}`;
+      const signature = crypto.createHash("sha1").update(asset + apiSecret).digest("base64url").slice(0, 8);
+      return res.status(200).json({ url: `https://res.cloudinary.com/${encodeURIComponent(cloudName)}/${resourceType}/authenticated/s--${signature}--/${path}` });
+    }
+    const validationError = validateUpload(body);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+
     const timestamp = Math.floor(Date.now() / 1000);
-    const params = { timestamp, upload_preset: uploadPreset };
+    const params = { timestamp, type: "authenticated", upload_preset: uploadPreset };
+    let intentId;
+    if (body.workerVerified === true && body.kind !== "profile") {
+      intentId = crypto.randomUUID();
+      params.public_id = `quadchat_${intentId}`;
+      params.overwrite = false;
+      await store.doc(`upload-intents/${intentId}`).create({
+        uid: identity.uid, publicId: params.public_id, kind: body.kind || "message",
+        name: String(body.fileName || "file").slice(0, 255), expiresAt: Date.now() + 60 * 60 * 1000
+      });
+    }
     const stringToSign =
       Object.keys(params)
         .sort()
@@ -124,7 +189,8 @@ export async function handleCloudinarySignature(req, res, { auth, store }) {
 
     return res
       .status(200)
-      .json({ signature, timestamp, apiKey, cloudName, uploadPreset });
+      .json({ signature, timestamp, apiKey, cloudName, uploadPreset, type: "authenticated",
+        ...(intentId ? { intentId, publicId: params.public_id, overwrite: false } : {}) });
   } catch (err) {
     return res.status(err.status === 401 ? 401 : 500).json({
       error: err.status === 401 ? "An active session is required." : "Upload signature failed. Please try again."
