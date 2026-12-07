@@ -1,6 +1,22 @@
 // A deliberately small inline Markdown dialect; unrecognized syntax stays text.
 const INLINE = /(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s]+|`[^`\n]+`|\*\*[^*\n]+\*\*|(?<!\w)__[^_\n]+__(?!\w)|\*[^*\n]+\*|(?<!\w)_[^_\n]+_(?!\w)|~~[^~\n]+~~)/g;
 
+export function toggleMarkdown(text, start, end, marker) {
+  const length = marker.length;
+  const selected = text.slice(start, end);
+  if (selected.startsWith(marker) && selected.endsWith(marker) && selected.length >= length * 2) {
+    return { text: text.slice(0, start) + selected.slice(length, -length) + text.slice(end), start, end: end - length * 2 };
+  }
+  if (start >= length && text.slice(start - length, start) === marker && text.slice(end, end + length) === marker) {
+    return { text: text.slice(0, start - length) + selected + text.slice(end + length), start: start - length, end: end - length };
+  }
+  return {
+    text: text.slice(0, start) + marker + selected + marker + text.slice(end),
+    start: start + length,
+    end: end + length
+  };
+}
+
 export function tokenizeMarkdown(text) {
   text = String(text || "");
   const tokens = [];

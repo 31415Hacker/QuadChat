@@ -21,7 +21,7 @@ import { getReplyPreview } from "../utils/messages.jsx";
 import { getInitials, getProfileName } from "../utils/names.js";
 import { formatDuration } from "../utils/format.js";
 import { MAX_MESSAGE_CHARS } from "../constants.js";
-import { tokenizeMarkdown } from "../utils/markdown.js";
+import { tokenizeMarkdown, toggleMarkdown } from "../utils/markdown.js";
 import Dialog from "./Dialog.jsx";
 import { GiphyFetch } from "@giphy/js-fetch-api";
 
@@ -186,6 +186,27 @@ export default function Composer({
 
   function handleKeyDown(event) {
     const composing = event.nativeEvent?.isComposing;
+    if (!composing && (event.ctrlKey || event.metaKey) && !event.altKey) {
+      const key = event.key.toLowerCase();
+      const marker = !event.shiftKey && key === "b" ? "**"
+        : !event.shiftKey && key === "i" ? "*"
+        : event.shiftKey && key === "x" ? "~~"
+        : event.shiftKey && key === "e" ? "`" : null;
+      if (marker) {
+        event.preventDefault();
+        const el = event.currentTarget;
+        const result = toggleMarkdown(el.value, el.selectionStart, el.selectionEnd, marker);
+        if (result.text.length > MAX_MESSAGE_CHARS) return;
+        onChange(result.text);
+        setMention(null);
+        requestAnimationFrame(() => {
+          el.focus();
+          el.setSelectionRange(result.start, result.end);
+          caretRef.current = result.end;
+        });
+        return;
+      }
+    }
     const count = mentionCandidates.length;
 
     if (count > 0) {
