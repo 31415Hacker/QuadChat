@@ -15,6 +15,7 @@ import { rtdb } from "../../firebase.js";
 import { notificationIcon, OPUS_BITRATE, rtcConfig } from "../constants.js";
 import { applyOpusBitrate } from "../utils/media.js";
 import { callApi } from "../utils/callApi.js";
+import { createIceCandidateQueue } from "../utils/iceCandidateQueue.js";
 import { notifyPairedCallDevice, stopPairedCallRingtone } from "../utils/companionRelay.js";
 import {
   createRemoteNoiseController,
@@ -977,6 +978,8 @@ export function useCalls({
       console.log(`[CALL-START] callRef key=${callRef.key}`);
 
       const pc = await createPeerConnection(callRef, true, true);
+      const remoteCandidates = createIceCandidateQueue(pc, (error) =>
+        console.error("[CALL-ICE] addIceCandidate error (caller receiving callee):", error));
 
       const offer = applyOpusBitrate(await pc.createOffer(), OPUS_BITRATE);
       await pc.setLocalDescription(offer);
@@ -1018,7 +1021,15 @@ export function useCalls({
         if (snap.exists() && pc.signalingState !== "stable") {
           console.log("[CALL-START] received answer, setting remote description");
           const ans = snap.val();
-          await pc.setRemoteDescription(new RTCSessionDescription(ans));
+          try {
+            await pc.setRemoteDescription(new RTCSessionDescription(ans));
+            await remoteCandidates.remoteDescriptionSet();
+          } catch (error) {
+            console.error("[CALL-START] Could not apply answer:", error);
+            onCallError?.("Could not establish the private call.");
+            cleanupCall();
+            return;
+          }
           if (notificationsEnabled && notificationPermission === "granted") {
             new Notification("QuadChat", {
               body: `${calleeName} picked up your call`,
@@ -1036,7 +1047,7 @@ export function useCalls({
         try {
           if (pc.signalingState === "closed") return;
           const candidate = new RTCIceCandidate(snap.val());
-          pc.addIceCandidate(candidate).catch(e => console.error("[CALL-ICE] addIceCandidate error (caller receiving callee):", e));
+          remoteCandidates.add(candidate);
         } catch (e) {
           console.error("[CALL-ICE] bad candidate data (caller):", e, snap.val());
         }
