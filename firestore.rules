@@ -22,7 +22,7 @@ service cloud.firestore {
         && get(path).data.get('uid', null) == uid
         && get(path).data.get('sessionId', null) == sessionId
         && get(path).data.get('status', null) == 'active'
-        && get(path).data.get('revoked', null) == false;
+        && get(path).data.get('revoked', false) == false;
     }
 
     function userPath(userId) {

@@ -12,7 +12,7 @@ export async function requireWorkerSessionRecord(uid, sessionId, { readSession, 
   const [session, profile] = await Promise.all([readSession(uid, sessionId), readProfile(uid)]);
   if (!profile || profile.banned !== false ||
       !session || session.uid !== uid || session.sessionId !== sessionId ||
-      session.status !== "active" || session.revoked !== false) throw unauthorized();
+      session.status !== "active" || (session.revoked !== undefined && session.revoked !== false)) throw unauthorized();
   return { uid, sessionId };
 }
 

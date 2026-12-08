@@ -12,6 +12,9 @@ describe("Worker session guard", () => {
   it("accepts a verified token and matching active server record", async () => {
     const result = await requireWorkerSession(request(), { verifyIdToken: async () => claims, readSession: async () => active, readProfile });
     expect(result).toEqual({ uid: "user-1", sessionId });
+    const withoutRevoked = { uid: "user-1", sessionId, status: "active" };
+    await expect(requireWorkerSession(request(), { verifyIdToken: async () => claims, readSession: async () => withoutRevoked, readProfile }))
+      .resolves.toEqual({ uid: "user-1", sessionId });
   });
 
   it("rejects missing or invalid credentials and inactive or mismatched records", async () => {

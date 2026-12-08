@@ -100,7 +100,7 @@ export async function routeTextMessage(body, identity, {
   ]);
   const s = session?.fields;
   if (!session?.updateTime || s?.uid?.stringValue !== uid || s?.sessionId?.stringValue !== sessionId ||
-      s?.status?.stringValue !== "active" || s?.revoked?.booleanValue !== false ||
+      s?.status?.stringValue !== "active" || (s?.revoked && s.revoked.booleanValue !== false) ||
       !profile?.updateTime || (body.action === "delete"
         ? profile.fields?.banned?.booleanValue === true
         : !activeProfile(profile.fields, now()))) {
