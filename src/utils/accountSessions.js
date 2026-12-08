@@ -39,11 +39,15 @@ export async function loadAccountSessions(user, fetcher = fetch) {
 
 export async function revokeAccountSession(user, sessionId, current, signOut, fetcher = fetch) {
   if (typeof sessionId !== "string" || !SESSION_ID.test(sessionId)) throw new Error("Invalid session.");
+  let sessionChanged = false;
   try {
-    return await sessionRequest(user, { action: "revoke", sessionId }, fetcher);
+    return await sessionRequest(user, current ? { action: "revoke-current", sessionId } : { action: "revoke", sessionId }, fetcher);
+  } catch (error) {
+    sessionChanged = error.status === 409;
+    throw error;
   } finally {
     // A failed response can still mean the server revoked the current device.
-    if (current) await signOut();
+    if (current && !sessionChanged) await signOut();
   }
 }
 

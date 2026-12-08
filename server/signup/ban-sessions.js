@@ -11,13 +11,11 @@ export async function banAndRevokeSessions({ uid, callerUid, auth, db, rtdb }) {
     banned: true, bannedAt: FieldValue.serverTimestamp(), bannedBy: callerUid,
     banRevocationPending: operation
   }, { merge: true });
-  const snapshot = await profile.collection("loginSessions").where("revoked", "==", false).get();
+  const snapshot = await profile.collection("loginSessions").get();
   await revokeRtdbSessions(rtdb, uid, snapshot.docs.map((doc) => doc.id));
   for (let i = 0; i < snapshot.docs.length; i += 400) {
     const batch = db.batch();
-    snapshot.docs.slice(i, i + 400).forEach((doc) => batch.update(doc.ref, {
-      revoked: true, status: "revoked", revokedAt: FieldValue.serverTimestamp()
-    }));
+    snapshot.docs.slice(i, i + 400).forEach((doc) => batch.delete(doc.ref));
     await batch.commit();
   }
   await auth.updateUser(uid, { disabled: true });

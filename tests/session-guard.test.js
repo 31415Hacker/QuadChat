@@ -13,6 +13,7 @@ const db = (data) => ({
 
 test("accepts a verified identity with its active server-owned session", async () => {
   assert.deepEqual(await requireActiveSession(identity, db(valid)), identity);
+  assert.deepEqual(await requireActiveSession(identity, db({ uid: identity.uid, sessionId, status: "active" })), identity);
 });
 
 test("rejects missing, mismatched, inactive, and revoked sessions", async () => {
@@ -23,8 +24,7 @@ test("rejects missing, mismatched, inactive, and revoked sessions", async () => 
     [identity, { ...valid, uid: "other" }],
     [identity, { ...valid, sessionId: "other" }],
     [identity, { ...valid, revoked: true }],
-    [identity, { ...valid, status: "revoked" }],
-    [identity, { ...valid, revoked: undefined }]
+    [identity, { ...valid, status: "revoked" }]
   ]) {
     await assert.rejects(requireActiveSession(claims, db(session)), (error) => error.status === 401);
   }

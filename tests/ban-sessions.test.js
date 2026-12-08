@@ -7,11 +7,11 @@ test("failed RTDB revocation leaves ban pending and blocks unban until retry", a
   let failing = true;
   const ref = {
     async set(values) { Object.assign(data, values); },
-    collection: () => ({ where: () => ({ get: async () => ({ docs: [{ id: "session-1", ref: {} }] }) }) })
+    collection: () => ({ get: async () => ({ docs: [{ id: "session-1", ref: {} }] }) })
   };
   const db = {
     collection: () => ({ doc: () => ref }),
-    batch: () => ({ update() {}, async commit() {} }),
+    batch: () => ({ delete() {}, async commit() {} }),
     runTransaction: async (callback) => callback({
       get: async () => ({ exists: true, data: () => data }),
       update: (_ref, values) => { if (values.banRevocationPending) delete data.banRevocationPending; },

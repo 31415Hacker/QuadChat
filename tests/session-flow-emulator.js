@@ -153,7 +153,7 @@ try {
   await activateRtdbSession(adminRtdb, newUid, extraId);
   await banAndRevokeSessions({ uid: newUid, callerUid: "admin", auth: adminAuth, db: adminDb, rtdb: adminRtdb });
   for (const sid of [newSessionId, extraId]) {
-    assert.equal((await adminDb.doc(`users/${newUid}/loginSessions/${sid}`).get()).data().revoked, true);
+    assert.equal((await adminDb.doc(`users/${newUid}/loginSessions/${sid}`).get()).exists, false);
     assert.equal((await adminRtdb.ref(`login-session-access/${newUid}/${sid}`).get()).val().revoked, true);
     await assert.rejects(activateRtdbSession(adminRtdb, newUid, sid));
   }
@@ -215,7 +215,7 @@ try {
   const logoutSessionId = (await logoutUser.getIdTokenResult()).claims.sessionId;
   await signOutCurrentSession(logoutUser, () => signOut(auth), sessionFetch);
   assert.equal(auth.currentUser, null);
-  assert.equal((await adminDb.doc(`users/${logoutUid}/loginSessions/${logoutSessionId}`).get()).data().revoked, true);
+  assert.equal((await adminDb.doc(`users/${logoutUid}/loginSessions/${logoutSessionId}`).get()).exists, false);
   assert.equal((await adminRtdb.ref(`login-session-access/${logoutUid}/${logoutSessionId}`).get()).val().revoked, true);
   assert.equal((await call(logoutToken, "list")).status, 401);
   assert.equal((await rtdbRead(logoutToken)).status, 401);

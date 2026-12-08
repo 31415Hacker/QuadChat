@@ -14,7 +14,7 @@ export async function requireActiveSession(identity, db) {
   const snapshot = await db.collection("users").doc(identity.uid).collection("loginSessions").doc(identity.sessionId).get();
   const data = snapshot.exists ? snapshot.data() : null;
   if (!data || data.uid !== identity.uid || data.sessionId !== identity.sessionId ||
-      data.status !== "active" || data.revoked !== false) {
+      data.status !== "active" || (data.revoked !== undefined && data.revoked !== false)) {
     throw unauthorized();
   }
   return { uid: identity.uid, sessionId: identity.sessionId };

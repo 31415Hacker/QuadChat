@@ -23,11 +23,8 @@ test("session OS labels handle overlapping user agent strings", () => {
 
 test("server list includes only matching active records for the owner", async () => {
   const entry = (sid, data) => ({ id: sid, data: () => data });
-  const active = { uid: "owner", sessionId: id, status: "active", revoked: false, userAgent: "browser".repeat(100) };
-  const sessions = { where(field, op, value) {
-    assert.deepEqual([field, op, value], ["revoked", "==", false]);
-    return { get: async () => ({ docs: [entry(id, active), entry(other, { ...active, uid: "other", sessionId: other }), entry(other, { ...active, sessionId: other, status: "revoked" })] }) };
-  } };
+  const active = { uid: "owner", sessionId: id, status: "active", userAgent: "browser".repeat(100) };
+  const sessions = { get: async () => ({ docs: [entry(id, active), entry(other, { ...active, uid: "other", sessionId: other }), entry(other, { ...active, sessionId: other, status: "revoked" }), entry(other, { ...active, sessionId: other, revoked: true })] }) };
   const list = await listActiveSessions(sessions, "owner", id);
   assert.equal(list.length, 1);
   assert.equal(list[0].current, true);
@@ -67,6 +64,15 @@ test("normal sign-out revokes the credential's session before local sign-out", a
     return result({ ok: true });
   });
   assert.deepEqual(events, ["revoked", "signed out"]);
+});
+
+test("a stale current-session selection does not sign out the replacement session", async () => {
+  let signedOut = false;
+  await assert.rejects(revokeAccountSession(user, id, true, async () => { signedOut = true; }, async (_url, options) => {
+    assert.deepEqual(JSON.parse(options.body), { action: "revoke-current", sessionId: id });
+    return result({ error: "Session changed" }, 409);
+  }), (error) => error.status === 409);
+  assert.equal(signedOut, false);
 });
 
 test("normal sign-out reports a revocation failure instead of leaving a falsely signed-out session", async () => {

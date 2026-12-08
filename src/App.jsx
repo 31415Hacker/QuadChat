@@ -1012,6 +1012,7 @@ export default function App() {
           }
           setSessionValidationPending(false);
           setError("Your session is invalid or unavailable. Please sign in again.");
+          clearSessionUserId();
           await signOutOfFirebase(auth);
           return;
         }
@@ -1066,6 +1067,7 @@ export default function App() {
     return onSnapshot(doc(db, "users", user.uid), () => {}, (error) => {
       if (["permission-denied", "unauthenticated", "auth/user-disabled", "auth/user-token-expired"].includes(error.code) && auth.currentUser === user) {
         setError("Your session is no longer active. Please sign in again.");
+        clearSessionUserId();
         void signOutOfFirebase(auth);
       }
     });

@@ -49,10 +49,10 @@ export async function revokeRtdbSessions(rtdb, uid, sessionIds) {
 }
 
 export async function listActiveSessions(sessions, uid, currentSessionId) {
-  const snapshot = await sessions.where("revoked", "==", false).get();
+  const snapshot = await sessions.get();
   return snapshot.docs.flatMap((entry) => {
     const data = entry.data();
-    if (data.uid !== uid || data.sessionId !== entry.id || data.status !== "active" || data.revoked !== false) return [];
+    if (data.uid !== uid || data.sessionId !== entry.id || data.status !== "active" || (data.revoked !== undefined && data.revoked !== false)) return [];
     return [{
       sessionId: entry.id,
       current: entry.id === currentSessionId,
@@ -120,13 +120,17 @@ export async function mintFreshSession({ identity, userAgent, auth, db, rtdb, no
       provider: identity.firebase.sign_in_provider,
       authTime: identity.auth_time,
       createdAt: FieldValue.serverTimestamp(),
-      lastActive: FieldValue.serverTimestamp(),
-      revoked: false
+      lastActive: FieldValue.serverTimestamp()
     });
   });
   await activateRtdbSession(rtdb, identity.uid, sessionId);
   const customToken = await auth.createCustomToken(identity.uid, { sessionId });
   return { sessionId, customToken };
+}
+
+export function sessionRevocationMatches(action, requestedId, currentId) {
+  if (action === "revoke-current") return requestedId === undefined || requestedId === currentId;
+  return requestedId !== currentId;
 }
 
 export default async function handler(req, res) {
@@ -164,22 +168,25 @@ export default async function handler(req, res) {
       return res.status(200).json({ sessions: await listActiveSessions(sessions, identity.uid, currentSession.sessionId) });
     }
     if (action === "revoke" || action === "revoke-current") {
+      if (!sessionRevocationMatches(action, sessionId, currentSession.sessionId)) {
+        return res.status(409).json({ error: "The current session changed. Refresh the session list and try again." });
+      }
       const targetSessionId = action === "revoke-current" ? currentSession.sessionId : sessionId;
       if (typeof targetSessionId !== "string" || !/^[0-9a-f-]{36}$/.test(targetSessionId)) return res.status(400).json({ error: "Invalid session" });
       await revokeRtdbSessions(rtdb, identity.uid, [targetSessionId]);
-      await sessions.doc(targetSessionId).update({ revoked: true, status: "revoked", revokedAt: FieldValue.serverTimestamp() });
+      await sessions.doc(targetSessionId).delete();
       return res.status(200).json({ ok: true });
     }
     if (action === "revoke-all") {
       if (excludeCurrent && sessionId !== currentSession.sessionId) {
         return res.status(400).json({ error: "Current session does not match credential." });
       }
-      const snapshot = await sessions.where("revoked", "==", false).get();
+      const snapshot = await sessions.get();
       const targets = snapshot.docs.filter((entry) => !excludeCurrent || entry.id !== sessionId);
       await revokeRtdbSessions(rtdb, identity.uid, targets.map((entry) => entry.id));
       for (let i = 0; i < targets.length; i += 400) {
         const batch = getFirestore(firebaseApp).batch();
-        targets.slice(i, i + 400).forEach((entry) => batch.update(entry.ref, { revoked: true, status: "revoked", revokedAt: FieldValue.serverTimestamp() }));
+        targets.slice(i, i + 400).forEach((entry) => batch.delete(entry.ref));
         await batch.commit();
       }
       return res.status(200).json({ ok: true });

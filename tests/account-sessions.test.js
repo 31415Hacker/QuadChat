@@ -61,7 +61,7 @@ test("mint generates a server session and consumes the authentication event once
   assert.match(result.sessionId, /^[0-9a-f-]{36}$/);
   assert.deepEqual(claims, { uid: identity.uid, sessionId: result.sessionId });
   const session = records.get(`users/user-1/loginSessions/${result.sessionId}`);
-  assert.equal(session.revoked, false);
+  assert.equal("revoked" in session, false);
   assert.equal(session.status, "active");
   assert.equal(session.uid, identity.uid);
   assert.equal(session.userAgent, "Test browser");
