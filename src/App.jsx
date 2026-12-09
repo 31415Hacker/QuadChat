@@ -117,7 +117,6 @@ import SettingsPage from "./components/SettingsPage.jsx";
 import DeveloperDashboard, { DashboardRestricted } from "./components/DeveloperDashboard.jsx";
 import {
   StatusModal,
-  StatusCalendarModal,
   NewDmModal,
   AnalyticsModal,
   CallInviteModal,
@@ -319,7 +318,6 @@ export default function App() {
   const [statusModalOpen, setStatusModalOpen] = useState(false);
   const [hasAdminClaim, setHasAdminClaim] = useState(false);
   const [jinxBanner, setJinxBanner] = useState(null);
-  const [statusCalendarOpen, setStatusCalendarOpen] = useState(false);
   const [callsView, setCallsView] = useState(false);
   const [editStatus, setEditStatus] = useState({ mode: "active", text: "" });
   const [calendarItems, setCalendarItems] = useState([]);
@@ -1527,8 +1525,8 @@ export default function App() {
     setEditStatus({ mode: s?.manualMode || s?.mode || "active", text: s?.manualText || s?.text || "" });
   }, [statusModalOpen, sessionUserId, profiles]);
 
-  useEffect(() => {
-    if (!statusCalendarOpen || !sessionUserId) return;
+  function loadStatusCalendar() {
+    if (!sessionUserId) return;
     const entries = profiles[sessionUserId]?.status?.scheduledBusy || [];
     setCalendarItems(entries.map((item, index) => ({
       id: item.id || `${item.start?.toMillis?.() || index}-${index}`,
@@ -1538,7 +1536,7 @@ export default function App() {
       mode: item.mode || "busy",
       customText: item.customText || ""
     })).filter((item) => !Number.isNaN(item.start.getTime()) && !Number.isNaN(item.end.getTime())));
-  }, [statusCalendarOpen, sessionUserId, profiles]);
+  }
 
   useEffect(() => {
     if (!user) {
@@ -4380,7 +4378,6 @@ export default function App() {
     await setDoc(doc(db, "users", sessionUserId), {
       status: { ...(profiles[sessionUserId]?.status || {}), scheduledBusy }
     }, { merge: true });
-    setStatusCalendarOpen(false);
   };
 
   const openGamingPost = () => {
@@ -4592,15 +4589,7 @@ export default function App() {
               setStatusModalOpen={setStatusModalOpen}
               editStatus={editStatus}
               setEditStatus={setEditStatus}
-              onOpenCalendar={() => { setStatusModalOpen(false); setStatusCalendarOpen(true); }}
               saveStatus={saveStatus}
-            />
-            <StatusCalendarModal
-              isOpen={statusCalendarOpen}
-              onClose={() => setStatusCalendarOpen(false)}
-              items={calendarItems}
-              setItems={setCalendarItems}
-              onSave={saveStatusCalendar}
             />
 
             <NewDmModal
@@ -4723,6 +4712,7 @@ export default function App() {
                     isCurrentUserDeveloper={isCurrentUserDeveloper}
                     isCurrentUserAdmin={isCurrentUserAdmin}
                     messages={messages}
+                    hasPinnedMessages={pinnedMessages.length > 0}
                     isLoadingMore={isLoadingMore}
                     hasMoreMessages={hasMoreMessages}
                     sentinelRef={sentinelRef}
@@ -4845,6 +4835,10 @@ export default function App() {
           setSettingsBio={setSettingsBio}
            settingsSchedule={settingsSchedule}
            setSettingsSchedule={setSettingsSchedule}
+           calendarItems={calendarItems}
+           setCalendarItems={setCalendarItems}
+           onOpenSchedule={loadStatusCalendar}
+           saveStatusCalendar={saveStatusCalendar}
            serverAddressPrivacy={serverAddressPrivacy}
            setServerAddressPrivacy={setServerAddressPrivacy}
           settingsPhotoPreview={settingsPhotoPreview}

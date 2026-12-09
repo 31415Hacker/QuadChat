@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CalendarDays, Check, Clock, MessageCircle, Phone, PhoneIncoming, PhoneOff, Plus, Save, UserPlus, UserRound, X } from "lucide-react";
+import { Check, Clock, MessageCircle, Phone, PhoneIncoming, PhoneOff, Plus, Save, UserPlus, UserRound, X } from "lucide-react";
 import GameSessionCard from "../GameSessionCard.jsx";
 import Dialog from "./Dialog.jsx";
 import { getInitials, getProfileName } from "../utils/names.js";
@@ -11,7 +11,6 @@ export function StatusModal({
   setStatusModalOpen,
   editStatus,
   setEditStatus,
-  onOpenCalendar,
   saveStatus
 }) {
   if (!statusModalOpen) return null;
@@ -53,8 +52,6 @@ export function StatusModal({
           maxLength={80}
         />
 
-        <button className="ghost-button status-calendar-button symbol-action" onClick={onOpenCalendar} type="button" aria-label="Manage calendar"><CalendarDays size={16} aria-hidden="true" /> Calendar</button>
-
         <div className="status-modal-actions">
           <button
             type="button"
@@ -68,9 +65,10 @@ export function StatusModal({
   );
 }
 
-export function StatusCalendarModal({ isOpen, onClose, items, setItems, onSave }) {
+export function StatusCalendarEditor({ items, setItems, onSave }) {
   const [draft, setDraft] = useState({ title: "", start: "", end: "", mode: "busy", customText: "" });
-  if (!isOpen) return null;
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
   const addItem = () => {
     const start = new Date(draft.start);
     const end = new Date(draft.end);
@@ -86,11 +84,8 @@ export function StatusCalendarModal({ isOpen, onClose, items, setItems, onSave }
     setDraft({ title: "", start: "", end: "", mode: "busy", customText: "" });
   };
   return (
-    <Dialog onClose={onClose} ariaLabel="Status calendar" className="status-modal">
-      <div className="status-modal-header">
-        <Clock size={18} /><span>Status calendar</span>
-        <button className="modal-close" type="button" onClick={onClose}><X size={18} /></button>
-      </div>
+    <section className="settings-section-box">
+      <h3>Status calendar</h3>
       <p className="developer-dashboard-note">Calendar items automatically set your status during their scheduled time.</p>
       <div className="status-schedule-form">
         <label>Title<input type="text" maxLength={80} placeholder="Calendar item" value={draft.title} onChange={(event) => setDraft((value) => ({ ...value, title: event.target.value }))} /></label>
@@ -110,8 +105,15 @@ export function StatusCalendarModal({ isOpen, onClose, items, setItems, onSave }
           <button type="button" className="remove-schedule-btn" onClick={() => setItems((current) => current.filter(({ id }) => id !== item.id))}><X size={14} /></button>
         </div>)}
       </div> : null}
-      <div className="status-modal-actions"><button type="button" className="save-status-btn" onClick={onSave}>Save calendar</button></div>
-    </Dialog>
+      {message && <p role="status">{message}</p>}
+      <div className="status-modal-actions"><button type="button" className="save-status-btn" disabled={saving} onClick={async () => {
+        setSaving(true);
+        setMessage("");
+        try { await onSave(); setMessage("Status calendar saved."); }
+        catch { setMessage("Could not save status calendar. Please try again."); }
+        finally { setSaving(false); }
+      }}>{saving ? "Saving…" : "Save status calendar"}</button></div>
+    </section>
   );
 }
 

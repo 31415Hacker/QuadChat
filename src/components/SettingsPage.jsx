@@ -25,6 +25,7 @@ import { getInitials, getProfileName } from "../utils/names.js";
 import { NOISE_MODES, NOISE_MODE_LABELS, NOISE_MODE_HINTS } from "../utils/noiseSuppression.js";
 import Dialog from "./Dialog.jsx";
 import ScheduleEditor from "./ScheduleEditor.jsx";
+import { StatusCalendarEditor } from "./Modals.jsx";
 import AccountSessions from "./AccountSessions.jsx";
 import CompanionDevices from "./CompanionDevices.jsx";
 
@@ -148,6 +149,10 @@ export default function SettingsPage({
   setSettingsBio,
   settingsSchedule,
   setSettingsSchedule,
+  calendarItems,
+  setCalendarItems,
+  onOpenSchedule,
+  saveStatusCalendar,
   serverAddressPrivacy,
   setServerAddressPrivacy,
   settingsPhotoPreview,
@@ -463,7 +468,7 @@ export default function SettingsPage({
                     <h3>Schedule</h3>
                     <p>Share when you are usually online and add date-specific changes.</p>
                   </div>
-                  <button className="symbol-action" type="button" onClick={() => setIsScheduleEditorOpen(true)} aria-label="Edit schedule">
+                  <button className="symbol-action" type="button" onClick={() => { onOpenSchedule(); setIsScheduleEditorOpen(true); }} aria-label="Edit schedule">
                     <Pencil size={16} aria-hidden="true" /> <span>Schedule</span>
                   </button>
                 </section>
@@ -1373,6 +1378,7 @@ export default function SettingsPage({
           </div>
           <div className="schedule-modal-content">
             <ScheduleEditor schedule={settingsSchedule} setSchedule={setSettingsSchedule} />
+            <StatusCalendarEditor items={calendarItems} setItems={setCalendarItems} onSave={saveStatusCalendar} />
           </div>
         </Dialog>
       ) : null}

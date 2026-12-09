@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   CornerDownLeft,
   FileText,
@@ -467,8 +467,35 @@ const MessageList = memo(function MessageList({
   onJumpToMessage,
   onPreviewFile,
   dmPartnerName,
-  isDmChannel
+  isDmChannel,
+  hasPinnedMessages
 }) {
+  const firstDayRef = useRef(null);
+  useEffect(() => {
+    const container = firstDayRef.current?.parentElement;
+    if (!container) return undefined;
+    const pinned = container.querySelector(".pinned-messages");
+    const update = () => container.style.setProperty("--pinned-messages-height", `${pinned ? pinned.offsetHeight + 4 : 0}px`);
+    update();
+    const observer = pinned && typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+    observer?.observe(pinned);
+    return () => {
+      observer?.disconnect();
+      container.style.removeProperty("--pinned-messages-height");
+    };
+  }, [hasPinnedMessages, messages.length, activeChannel]);
+
+  const dayGroups = useMemo(() => {
+    const groups = [];
+    messages.forEach((item) => {
+      const previous = groups.at(-1)?.items.at(-1);
+      const newDay = !previous || (previous.createdAt?.toDate &&
+        dayKey(previous.createdAt.toDate()) !== dayKey(item.createdAt?.toDate()));
+      if (newDay) groups.push({ id: item.id, timestamp: item.createdAt, items: [] });
+      groups.at(-1).items.push(item);
+    });
+    return groups;
+  }, [messages]);
   const mentionNames = useMemo(
     () => new Set(
       Object.values(profiles).map((profile) =>
@@ -519,27 +546,17 @@ const MessageList = memo(function MessageList({
           {hasMoreMessages && !isLoadingMore ? (
             <div className="sentinel" ref={sentinelRef} />
           ) : null}
-          {messages.map((item, index) => {
+          {dayGroups.map((group, groupIndex) => (
+            <div className="message-day-group" key={group.id} ref={groupIndex === 0 ? firstDayRef : undefined}>
+              <div className="day-separator">{formatDayLabel(group.timestamp)}</div>
+              {group.items.map((item) => {
             const senderProfile = profiles[item.userId];
             const senderName = getProfileName(senderProfile, item.name);
             const isMine = item.userId === sessionUserId;
             const isMenuOpen = openMessageMenuId === item.id;
-            const previous = index > 0 ? messages[index - 1] : null;
-            const showDaySeparator =
-              !previous ||
-              (previous.createdAt?.toDate
-                ? dayKey(previous.createdAt.toDate()) !==
-                  dayKey(item.createdAt?.toDate())
-                : false);
-
             return (
-              <Fragment key={item.id}>
-                {showDaySeparator ? (
-                  <div className="day-separator">
-                    {formatDayLabel(item.createdAt)}
-                  </div>
-                ) : null}
                 <MessageItem
+                  key={item.id}
                   item={item}
                   senderName={senderName}
                   isMine={isMine}
@@ -562,9 +579,10 @@ const MessageList = memo(function MessageList({
                   onJumpToMessage={onJumpToMessage}
                   onPreviewFile={onPreviewFile}
                 />
-              </Fragment>
             );
-          })}
+              })}
+            </div>
+          ))}
         </>
       )}
     </>
