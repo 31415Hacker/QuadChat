@@ -50,6 +50,14 @@ for (const field of ["reactions", "rsvps", "pollVotes", "pollCustomVotes"]) {
   }, "eve");
   assert.equal(outsider.status, 403, `${field}: outsider update`);
 }
+const deletedPath = `messages/${channel}/messages/deleted-test`;
+const createdAt = { timestampValue: "2026-01-01T00:00:00Z" };
+const tombstone = { userId: str("alice"), createdAt, deleted: { booleanValue: true }, deletedBy: str("alice"), deletedByName: str("Alice") };
+await fire(deletedPath, "PATCH", { fields: { userId: str("alice"), createdAt, text: str("secret") } });
+assert.equal((await fire(deletedPath, "PATCH", { fields: { ...tombstone, deletedBy: str("bob") } }, "bob")).status, 403, "other participants cannot delete messages");
+assert.equal((await fire(deletedPath, "PATCH", { fields: { ...tombstone, text: str("secret") } }, "alice")).status, 403, "tombstone cannot retain content");
+assert.equal((await fire(deletedPath, "PATCH", { fields: tombstone }, "alice")).ok, true, "owner can replace message with tombstone");
+assert.equal((await fire(deletedPath, "PATCH", { fields: { ...tombstone, text: str("restored") } }, "alice")).status, 403, "deleted message cannot be restored");
 const earlyCandidate = await realtime("calls/test/candidates/caller/early", "PUT", { candidate: "early" }, "alice");
 assert.equal(earlyCandidate.ok, false, "candidates must wait for the call record");
 const created = await realtime("calls/test", "PUT", {

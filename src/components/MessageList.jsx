@@ -133,6 +133,13 @@ const MessageItem = memo(function MessageItem({
     return <span>{replyTo.text || "Message unavailable"}</span>;
   }
 
+  if (item.deleted) {
+    const deletedByName = getProfileName(profiles[item.deletedBy], item.deletedByName || "Someone");
+    return <article id={`msg-${item.id}`} className={`message message-deleted${isMine ? " message-mine" : ""}`}>
+      {item.deletedBy === sessionUserId ? "You deleted this message" : `${deletedByName} has deleted this message.`}
+    </article>;
+  }
+
   return (
     <article
       id={`msg-${item.id}`}
@@ -246,7 +253,7 @@ const MessageItem = memo(function MessageItem({
               <button
                 onClick={() => {
                   setOpenMessageMenuId("");
-                  handleDeleteMessage(item.id);
+                  handleDeleteMessage(item);
                 }}
                 type="button"
                 className="danger-button"

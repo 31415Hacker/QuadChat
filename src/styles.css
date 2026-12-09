@@ -2176,6 +2176,11 @@ button.magic-link-url {
   border-color: var(--border-color);
 }
 
+.message-deleted {
+  color: var(--text-tertiary);
+  font-style: italic;
+}
+
 @keyframes message-highlight-pulse {
   0% {
     box-shadow: 0 0 0 2px var(--accent-brand);

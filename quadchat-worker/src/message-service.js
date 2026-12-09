@@ -173,6 +173,7 @@ export async function routeTextMessage(body, identity, {
   if (!creating) {
     existing = await readDocument(collection, id);
     if (!existing?.updateTime) fail(404, "Message not found.");
+    if (existing.fields?.deleted?.booleanValue === true) fail(409, "Message was deleted.");
     if (body.action === "edit" && !admin && existing.fields?.userId?.stringValue !== uid) fail(403, "Message access denied.");
     if (body.action === "delete" && !admin && existing.fields?.userId?.stringValue !== uid) fail(403, "Message access denied.");
     if (body.action === "pin" && !admin) fail(403, "Only admins can pin messages.");
@@ -249,7 +250,13 @@ export async function routeTextMessage(body, identity, {
       updateTransforms: [{ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }] };
   }
   else if (body.action === "delete") write = {
-    delete: name,
+    update: { name, fields: {
+      userId: existing.fields.userId,
+      ...(existing.fields.createdAt ? { createdAt: existing.fields.createdAt } : {}),
+      deleted: { booleanValue: true },
+      deletedBy: stringValue(uid),
+      deletedByName: stringValue((profile.fields.displayName?.stringValue || uid).slice(0, 100))
+    } },
     currentDocument: { updateTime: existing.updateTime }
   };
   else if (body.action === "edit") write = {

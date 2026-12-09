@@ -29,6 +29,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   startAt,
@@ -1688,7 +1689,7 @@ export default function App() {
                     : next;
                 }
                 const next = prev.slice();
-                next[existingIndex] = { ...next[existingIndex], ...msg, pending: change.doc.metadata.hasPendingWrites };
+                next[existingIndex] = msg.deleted ? msg : { ...next[existingIndex], ...msg, pending: change.doc.metadata.hasPendingWrites };
                 return next;
               });
               if (change.type === "added") {
@@ -1718,7 +1719,7 @@ export default function App() {
       const modUnsubs = (modQueryRanges || [fallbackModRange]).map(([first, last]) =>
         onSnapshot(
           first && last
-            ? query(ref, orderBy("createdAt", "asc"), startAfter(first), endAt(last))
+            ? query(ref, orderBy("createdAt", "asc"), startAt(first), endAt(last))
             : query(ref, orderBy("createdAt", "asc"), limitToLast(PAGE_SIZE)),
         (snap) => {
           if (cancelled) return;
@@ -1737,7 +1738,7 @@ export default function App() {
                     : next;
                 }
                 const next = prev.slice();
-                next[existingIndex] = { ...next[existingIndex], ...msg, pending: change.doc.metadata.hasPendingWrites };
+                next[existingIndex] = msg.deleted ? msg : { ...next[existingIndex], ...msg, pending: change.doc.metadata.hasPendingWrites };
                 return next;
               });
             } else if (change.type === "modified") {
@@ -1749,7 +1750,7 @@ export default function App() {
                 const idx = prev.findIndex((m) => m.id === msg.id);
                 if (idx === -1) return prev;
                 const next = prev.slice();
-                next[idx] = { ...next[idx], ...msg, pending: change.doc.metadata.hasPendingWrites };
+                next[idx] = msg.deleted ? msg : { ...next[idx], ...msg, pending: change.doc.metadata.hasPendingWrites };
                 return next;
               });
             } else if (change.type === "removed") {
@@ -3827,7 +3828,7 @@ export default function App() {
     }
   }, [isCurrentUserAdmin, sessionUserId, activeChannel, activeName]);
 
-  const handleDeleteMessage = useCallback(async (messageId) => {
+  const handleDeleteMessage = useCallback(async (item) => {
     const confirmed = await ask("Are you sure you want to delete this message?", {
       title: "Delete message?",
       confirmLabel: "Delete"
@@ -3835,12 +3836,29 @@ export default function App() {
     if (!confirmed) return;
 
     try {
-      await workerMessageMutation({ action: "delete", channel: activeChannel, messageId }, () => deleteDoc(doc(db, "messages", activeChannel, "messages", messageId)));
-      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      const messageId = item.id;
+      const deletedByName = (activeName || sessionUserId).slice(0, 100);
+      await workerMessageMutation({ action: "delete", channel: activeChannel, messageId }, () => runTransaction(db, async (transaction) => {
+        const messageRef = doc(db, "messages", activeChannel, "messages", messageId);
+        const snapshot = await transaction.get(messageRef);
+        if (!snapshot.exists()) throw new Error("Message not found.");
+        const data = snapshot.data();
+        if (data.deleted) return;
+        transaction.set(messageRef, {
+          userId: data.userId,
+          ...(data.createdAt ? { createdAt: data.createdAt } : {}),
+          deleted: true,
+          deletedBy: sessionUserId,
+          deletedByName
+        });
+      }));
+      setMessages((prev) => prev.map((m) => m.id === messageId
+        ? { id: m.id, userId: m.userId, createdAt: m.createdAt, deleted: true, deletedBy: sessionUserId, deletedByName }
+        : m));
     } catch (firebaseError) {
       setError(firebaseError.message);
     }
-  }, [ask, activeChannel]);
+  }, [ask, activeChannel, activeName, sessionUserId]);
 
   const startEditMessage = useCallback((item) => {
     setOpenMessageMenuId("");

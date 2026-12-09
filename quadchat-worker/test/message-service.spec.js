@@ -92,15 +92,22 @@ describe("Worker message service", () => {
   });
   it("limits deletes to the message owner or an admin", async () => {
     const { run, documents, writes } = setup();
+    documents.get("messages/group/messages/one").fields.createdAt = { timestampValue: time };
+    documents.get("messages/group/messages/one").fields.attachments = { arrayValue: {} };
     await run({ action: "delete", channel: "group", messageId: "one" });
     expect(writes[0].at(-1)).toEqual({
-      delete: "projects/p/databases/(default)/documents/messages/group/messages/one",
+      update: { name: "projects/p/databases/(default)/documents/messages/group/messages/one", fields: {
+        userId: s(uid), createdAt: { timestampValue: time }, deleted: { booleanValue: true },
+        deletedBy: s(uid), deletedByName: s(uid)
+      } },
       currentDocument: { updateTime: time }
     });
     documents.get("messages/group/messages/one").fields.userId = s("bob");
     await expect(run({ action: "delete", channel: "group", messageId: "one" })).rejects.toHaveProperty("status", 403);
     documents.get(`users/${uid}`).fields.isDeveloper = { booleanValue: true };
     await expect(run({ action: "delete", channel: "group", messageId: "one" })).resolves.toHaveProperty("ok", true);
+    documents.get("messages/group/messages/one").fields.deleted = { booleanValue: true };
+    await expect(run({ action: "edit", channel: "group", messageId: "one", text: "restored" })).rejects.toHaveProperty("status", 409);
   });
   it("derives reply metadata from the stored target", async () => {
     const { run, writes } = setup();
