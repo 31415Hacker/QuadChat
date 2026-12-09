@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Clock, MessageCircle, Phone, PhoneIncoming, PhoneOff, Plus, Save, UserPlus, UserRound, X } from "lucide-react";
+import { CalendarDays, Check, Clock, MessageCircle, Phone, PhoneIncoming, PhoneOff, Plus, Save, Trash2, UserPlus, UserRound, X } from "lucide-react";
 import GameSessionCard from "../GameSessionCard.jsx";
 import Dialog from "./Dialog.jsx";
 import { getInitials, getProfileName } from "../utils/names.js";
@@ -69,6 +69,11 @@ export function StatusCalendarEditor({ items, setItems, onSave }) {
   const [draft, setDraft] = useState({ title: "", start: "", end: "", mode: "busy", customText: "" });
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
+  const [dirty, setDirty] = useState(false);
+  const startTime = draft.start ? new Date(draft.start).getTime() : NaN;
+  const endTime = draft.end ? new Date(draft.end).getTime() : NaN;
+  const invalidRange = draft.start && draft.end && (!Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime <= startTime);
+  const canAdd = draft.title.trim() && Number.isFinite(startTime) && Number.isFinite(endTime) && !invalidRange;
   const addItem = () => {
     const start = new Date(draft.start);
     const end = new Date(draft.end);
@@ -82,37 +87,52 @@ export function StatusCalendarEditor({ items, setItems, onSave }) {
       customText: draft.mode === "custom-busy" ? draft.customText.trim() : ""
     }].sort((a, b) => a.start - b.start));
     setDraft({ title: "", start: "", end: "", mode: "busy", customText: "" });
+    setDirty(true);
+    setMessage("");
   };
   return (
-    <section className="settings-section-box">
-      <h3>Status calendar</h3>
-      <p className="developer-dashboard-note">Calendar items automatically set your status during their scheduled time.</p>
-      <div className="status-schedule-form">
-        <label>Title<input type="text" maxLength={80} placeholder="Calendar item" value={draft.title} onChange={(event) => setDraft((value) => ({ ...value, title: event.target.value }))} /></label>
-        <label>From<input type="datetime-local" value={draft.start} onChange={(event) => setDraft((value) => ({ ...value, start: event.target.value }))} /></label>
-        <label>To<input type="datetime-local" value={draft.end} onChange={(event) => setDraft((value) => ({ ...value, end: event.target.value }))} /></label>
-        <label>Status
+    <section className="status-calendar" aria-labelledby="status-calendar-heading">
+      <div className="status-calendar-heading">
+        <div>
+          <h3 id="status-calendar-heading">Status calendar</h3>
+          <p>Automatically set your status during a scheduled time.</p>
+        </div>
+        <span className="status-calendar-count">{items.length} {items.length === 1 ? "item" : "items"}</span>
+      </div>
+      <div className="status-schedule-form" aria-label="Add a scheduled status">
+        <label className="status-schedule-title">Title<input type="text" maxLength={80} placeholder="e.g. In a meeting" value={draft.title} onChange={(event) => setDraft((value) => ({ ...value, title: event.target.value }))} /></label>
+        <label>Starts<input type="datetime-local" value={draft.start} onChange={(event) => setDraft((value) => ({ ...value, start: event.target.value }))} /></label>
+        <label>Ends<input type="datetime-local" value={draft.end} min={draft.start || undefined} aria-invalid={Boolean(invalidRange)} aria-describedby={invalidRange ? "status-schedule-error" : undefined} onChange={(event) => setDraft((value) => ({ ...value, end: event.target.value }))} /></label>
+        {invalidRange ? <p id="status-schedule-error" className="status-schedule-error">End time must be after the start time.</p> : null}
+        <label className="status-schedule-status">Status
           <select value={draft.mode} onChange={(event) => setDraft((value) => ({ ...value, mode: event.target.value }))}>
             <option value="busy">Busy</option><option value="away">Away</option><option value="active">Active</option><option value="custom-busy">Custom busy</option>
           </select>
         </label>
-        {draft.mode === "custom-busy" ? <label>Custom busy text<input type="text" maxLength={80} value={draft.customText} onChange={(event) => setDraft((value) => ({ ...value, customText: event.target.value }))} /></label> : null}
-        <button type="button" className="add-schedule-btn" disabled={!draft.title.trim() || !draft.start || !draft.end} onClick={addItem}>Add item</button>
+        {draft.mode === "custom-busy" ? <label className="status-schedule-custom">Custom busy text<input type="text" maxLength={80} placeholder="Shown as your status" value={draft.customText} onChange={(event) => setDraft((value) => ({ ...value, customText: event.target.value }))} /></label> : null}
+        <button type="button" className="add-schedule-btn" disabled={!canAdd || saving} onClick={addItem}><Plus size={16} aria-hidden="true" /> Add to calendar</button>
       </div>
-      {items.length ? <div className="scheduled-list">
-        {items.map((item) => <div key={item.id} className="scheduled-item">
-          <span><strong>{item.title}</strong> · {item.start.toLocaleString()} — {item.end.toLocaleString()} · {item.mode === "custom-busy" ? "Custom busy" : getStatusLabel(item.mode)}</span>
-          <button type="button" className="remove-schedule-btn" onClick={() => setItems((current) => current.filter(({ id }) => id !== item.id))}><X size={14} /></button>
-        </div>)}
-      </div> : null}
-      {message && <p role="status">{message}</p>}
-      <div className="status-modal-actions"><button type="button" className="save-status-btn" disabled={saving} onClick={async () => {
+      <div className="status-calendar-list-heading"><h4>Scheduled items</h4><span>Times shown in your local time</span></div>
+      {items.length ? <ul className="scheduled-list">
+        {items.map((item) => <li key={item.id} className="scheduled-item">
+          <CalendarDays size={18} className="scheduled-item-icon" aria-hidden="true" />
+          <div className="scheduled-item-content">
+            <div className="scheduled-item-top"><strong>{item.title}</strong><span className="scheduled-item-status"><span className="status-dot" style={{ background: getStatusColor(item.mode === "custom-busy" ? "busy" : item.mode) }} />{item.mode === "custom-busy" ? "Custom busy" : getStatusLabel(item.mode)}</span></div>
+            <div className="scheduled-item-time">{item.start.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })} to {item.end.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</div>
+            {item.mode === "custom-busy" && item.customText ? <div className="scheduled-item-custom">{item.customText}</div> : null}
+          </div>
+          <button type="button" className="remove-schedule-btn" disabled={saving} aria-label={`Remove ${item.title}`} title={`Remove ${item.title}`} onClick={() => { setItems((current) => current.filter(({ id }) => id !== item.id)); setDirty(true); setMessage(""); }}><Trash2 size={16} aria-hidden="true" /></button>
+        </li>)}
+      </ul> : <p className="status-calendar-empty">No scheduled statuses yet. Add one above to set your status automatically.</p>}
+      <div className="status-calendar-footer">
+        <p role="status" className="status-calendar-feedback">{message || (dirty ? "Unsaved calendar changes" : "Save calendar changes separately from account settings.")}</p>
+        <button type="button" className="save-status-btn" disabled={saving || !dirty} onClick={async () => {
         setSaving(true);
         setMessage("");
-        try { await onSave(); setMessage("Status calendar saved."); }
+        try { await onSave(); setDirty(false); setMessage("Status calendar saved."); }
         catch { setMessage("Could not save status calendar. Please try again."); }
         finally { setSaving(false); }
-      }}>{saving ? "Saving…" : "Save status calendar"}</button></div>
+      }}>{saving ? "Saving…" : "Save calendar"}</button></div>
     </section>
   );
 }

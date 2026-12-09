@@ -1370,15 +1370,15 @@ export default function SettingsPage({
           <div className="schedule-modal-header">
             <div>
               <h2>Edit schedule</h2>
-              <p>Changes are saved with your account settings.</p>
+              <p>Manage your status calendar and shared availability.</p>
             </div>
             <button className="modal-close" type="button" onClick={() => setIsScheduleEditorOpen(false)} aria-label="Close schedule editor">
               <X size={18} />
             </button>
           </div>
           <div className="schedule-modal-content">
-            <ScheduleEditor schedule={settingsSchedule} setSchedule={setSettingsSchedule} />
             <StatusCalendarEditor items={calendarItems} setItems={setCalendarItems} onSave={saveStatusCalendar} />
+            <ScheduleEditor schedule={settingsSchedule} setSchedule={setSettingsSchedule} />
           </div>
         </Dialog>
       ) : null}
