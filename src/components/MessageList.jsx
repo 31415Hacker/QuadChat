@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
+  CircleX,
   CornerDownLeft,
   FileText,
   Image,
@@ -136,7 +137,11 @@ const MessageItem = memo(function MessageItem({
   if (item.deleted) {
     const deletedByName = getProfileName(profiles[item.deletedBy], item.deletedByName || "Someone");
     return <article id={`msg-${item.id}`} className={`message message-deleted${isMine ? " message-mine" : ""}`}>
-      {item.deletedBy === sessionUserId ? "You deleted this message" : `${deletedByName} has deleted this message.`}
+      <div className="message-meta"><span>{formatTime(item.createdAt)}</span></div>
+      <div className="message-deleted-notice">
+        <CircleX size={16} aria-hidden="true" />
+        <span>{item.deletedBy === sessionUserId ? "You deleted this message" : `${deletedByName} has deleted this message.`}</span>
+      </div>
     </article>;
   }
 

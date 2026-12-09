@@ -2181,6 +2181,14 @@ button.magic-link-url {
   font-style: italic;
 }
 
+.message-deleted-notice {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.message-deleted-notice svg { flex-shrink: 0; }
+
 @keyframes message-highlight-pulse {
   0% {
     box-shadow: 0 0 0 2px var(--accent-brand);
