@@ -3251,6 +3251,14 @@ export default function App() {
     });
   }
 
+  function replacePendingFile(fileId, file) {
+    setPendingFiles((currentFiles) => currentFiles.map((pendingFile) => {
+      if (pendingFile.id !== fileId) return pendingFile;
+      if (pendingFile.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
+      return { ...pendingFile, file, previewUrl: getFilePreview(file) };
+    }));
+  }
+
   function findCommandTargets(targetName) {
     const normalizedTarget = normalizeName(targetName);
     const allProfiles = Object.values(profiles);
@@ -4784,6 +4792,7 @@ export default function App() {
               setReplyTo={setReplyTo}
               pendingFiles={pendingFiles}
               removePendingFile={removePendingFile}
+              replacePendingFile={replacePendingFile}
               onGamingPost={openGamingPost}
               onPollPost={() => setShowPollModal(true)}
               isRecording={isRecording}

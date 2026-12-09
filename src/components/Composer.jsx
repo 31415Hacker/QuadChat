@@ -23,6 +23,7 @@ import { formatDuration } from "../utils/format.js";
 import { MAX_MESSAGE_CHARS } from "../constants.js";
 import { tokenizeMarkdown, toggleMarkdown } from "../utils/markdown.js";
 import Dialog from "./Dialog.jsx";
+import ImageEditor from "./ImageEditor.jsx";
 import { GiphyFetch } from "@giphy/js-fetch-api";
 
 const EmojiPicker = lazy(() => import("./EmojiPicker.jsx"));
@@ -36,6 +37,7 @@ export default function Composer({
   setReplyTo,
   pendingFiles,
   removePendingFile,
+  replacePendingFile,
   onGamingPost,
   onPollPost,
   isRecording,
@@ -73,6 +75,7 @@ export default function Composer({
   const caretRef = useRef(null);
   const emojiRef = useRef(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [editingAttachmentId, setEditingAttachmentId] = useState(null);
   const [showGifPicker, setShowGifPicker] = useState(false);
   const [gifQuery, setGifQuery] = useState("");
   const [gifResults, setGifResults] = useState([]);
@@ -328,6 +331,9 @@ export default function Composer({
                 <FileText size={22} />
               )}
               <span>{pendingFile.file.name}</span>
+              {pendingFile.previewUrl && pendingFile.file.type.startsWith("image/") && (
+                <button type="button" disabled={isSending} onClick={() => setEditingAttachmentId(pendingFile.id)} aria-label={`Draw on ${pendingFile.file.name}`} title="Draw on image">✎</button>
+              )}
               <button
                 aria-label={`Remove ${pendingFile.file.name}`}
                 onClick={() => removePendingFile(pendingFile.id)}
@@ -340,6 +346,13 @@ export default function Composer({
           ))}
         </div>
       ) : null}
+      {pendingFiles.find((file) => file.id === editingAttachmentId) && (
+        <ImageEditor
+          attachment={pendingFiles.find((file) => file.id === editingAttachmentId)}
+          onClose={() => setEditingAttachmentId(null)}
+          onSave={(file) => { replacePendingFile(editingAttachmentId, file); setEditingAttachmentId(null); }}
+        />
+      )}
       <div
         className={`composer-row${isRecording || isRecordingPaused ? " composer-row--recording" : ""}${supportsRecording ? "" : " composer-row--no-mic"}`}
       >
