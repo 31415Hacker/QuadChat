@@ -35,6 +35,47 @@ for (const uid of ["alice", "bob", "eve"]) {
 }
 const channel = "dm_alice_bob";
 await fire(`dms/${channel}`, "PATCH", { fields: { participants: { arrayValue: { values: [str("alice"), str("bob")] } } } });
+await fire("crypto-users/alice", "PATCH", { fields: { userId: str("alice"), keySlots: { mapValue: { fields: {} } } } });
+await fire("crypto-users/alice/channel-keys/dm_alice_bob__2", "PATCH", { fields: { userId: str("alice"), channelId: str(channel) } });
+assert.equal((await fire("crypto-users/alice", "GET", undefined, "alice")).ok, true, "owner can read their slot record");
+assert.equal((await fire("crypto-users/alice", "GET", undefined, "bob")).status, 403, "another member cannot read slots");
+assert.equal((await fire("crypto-users/alice", "PATCH", { fields: { userId: str("alice") } }, "alice")).status, 403, "clients cannot write slots");
+const stage = { fields: { userId: str("alice"), kdf: str("PBKDF2-SHA256"), iterations: { integerValue: "310000" },
+  salt: str("A".repeat(22) + "=="), iv: str("A".repeat(16)), wrappedKey: str("A".repeat(64)),
+  proofPublicKey: { mapValue: { fields: { kty: str("OKP"), crv: str("Ed25519"), x: str("A".repeat(43)) } } } } };
+assert.equal((await fire("crypto-password-staging/alice", "PATCH", stage, "bob")).status, 403, "other users cannot stage slots");
+assert.equal((await fire("crypto-password-staging/alice", "PATCH", stage, "alice")).ok, true, "owner can create staged slot");
+assert.equal((await fire("crypto-password-staging/alice", "PATCH", stage, "alice")).status, 403, "staged slots are immutable");
+assert.equal((await fire("crypto-password-staging/alice", "GET", undefined, "bob")).status, 403, "other users cannot read staged slot");
+assert.equal((await fire("crypto-password-activations/alice", "PATCH", { fields: {} }, "alice")).status, 403, "clients cannot activate slots");
+const stagedSnapshot = await (await fire("crypto-password-staging/alice", "GET", undefined, "alice")).json();
+assert.equal(typeof stagedSnapshot.updateTime, "string", "server exposes the staged slot version");
+const stageName = "projects/quadchat-test/databases/(default)/documents/crypto-password-staging/alice";
+const activationName = "projects/quadchat-test/databases/(default)/documents/crypto-password-activations/alice";
+const activationWrites = [
+  { verify: stageName, currentDocument: { updateTime: stagedSnapshot.updateTime } },
+  { update: { name: activationName, fields: { userId: str("alice"), stagedUpdateTime: { timestampValue: stagedSnapshot.updateTime } } },
+    currentDocument: { exists: false } }
+];
+const commit = async (writes) => fetch(`${fs}:commit`, {
+  method: "POST", headers: { Authorization: "Bearer owner", "Content-Type": "application/json" },
+  body: JSON.stringify({ writes })
+});
+assert.equal((await commit(activationWrites)).ok, true, "activation commits with matching staged version");
+const activationSnapshot = await (await fire("crypto-password-activations/alice", "GET", undefined, "alice")).json();
+assert.equal(activationSnapshot.fields.stagedUpdateTime.timestampValue, stagedSnapshot.updateTime);
+assert.equal((await commit(activationWrites)).ok, false, "create-only activation cannot be repeated");
+assert.equal((await fire("crypto-password-staging/alice", "PATCH", { fields: { ...stage.fields, iv: str("B".repeat(16)) } })).ok, true);
+const conflict = await commit([
+  { verify: stageName, currentDocument: { updateTime: stagedSnapshot.updateTime } },
+  { update: { name: `${activationName}-conflict`, fields: { userId: str("alice") } }, currentDocument: { exists: false } }
+]);
+assert.equal(conflict.ok, false, "a changed staged version rejects the atomic activation");
+assert.equal((await fire("crypto-users/alice/channel-keys/dm_alice_bob__2", "GET", undefined, "alice")).ok, true, "participant can read their wrap");
+assert.equal((await fire("crypto-users/alice/channel-keys/dm_alice_bob__2", "GET", undefined, "bob")).status, 403, "another member cannot read a wrap");
+await fire(`dms/${channel}`, "PATCH", { fields: { participants: { arrayValue: { values: [str("bob")] } } } });
+assert.equal((await fire("crypto-users/alice/channel-keys/dm_alice_bob__2", "GET", undefined, "alice")).status, 403, "removed participant cannot read a wrap");
+await fire(`dms/${channel}`, "PATCH", { fields: { participants: { arrayValue: { values: [str("alice"), str("bob")] } } } });
 for (const field of ["reactions", "rsvps", "pollVotes", "pollCustomVotes"]) {
   const path = `messages/${channel}/messages/${field}`;
   const value = { mapValue: { fields: { alice: str("one"), bob: str("two") } } };

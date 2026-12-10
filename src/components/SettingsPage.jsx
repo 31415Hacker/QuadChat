@@ -141,6 +141,7 @@ export default function SettingsPage({
   setSettingsTab,
   isCurrentUserAdmin,
   user,
+  onProvisionAlphaPassword,
   onSessionSignOut,
   activeName,
   settingsName,
@@ -252,6 +253,9 @@ export default function SettingsPage({
   revokeInviteCode
 }) {
   const [isScheduleEditorOpen, setIsScheduleEditorOpen] = useState(false);
+  const [alphaPassword, setAlphaPassword] = useState("");
+  const [alphaPasswordBusy, setAlphaPasswordBusy] = useState(false);
+  const [alphaPasswordMessage, setAlphaPasswordMessage] = useState("");
   const [isSpamProtectionOpen, setIsSpamProtectionOpen] = useState(false);
   const [copiedInviteCode, setCopiedInviteCode] = useState("");
   const [companionDeviceError, setCompanionDeviceError] = useState("");
@@ -493,6 +497,36 @@ export default function SettingsPage({
                   Manage your password and connected sign-in methods.
                 </p>
                 <AccountSessions user={user} onSignOut={onSessionSignOut} />
+                {onProvisionAlphaPassword ? (
+                  <section className="settings-section-box">
+                    <div>
+                      <h3>Alpha encrypted-key recovery</h3>
+                      <p>Set a recovery password after unlocking your encrypted keys.</p>
+                    </div>
+                    <label>
+                      Recovery password
+                      <input type="password" autoComplete="new-password" value={alphaPassword}
+                        onChange={(event) => setAlphaPassword(event.target.value)} disabled={alphaPasswordBusy} />
+                    </label>
+                    <button type="button" className="symbol-action" disabled={alphaPasswordBusy || !alphaPassword}
+                      onClick={async () => {
+                        setAlphaPasswordBusy(true);
+                        setAlphaPasswordMessage("");
+                        try {
+                          await onProvisionAlphaPassword(alphaPassword);
+                          setAlphaPasswordMessage("Recovery password activated.");
+                          setAlphaPassword("");
+                        } catch {
+                          setAlphaPasswordMessage("Could not activate recovery. Unlock your keys and try again.");
+                        } finally {
+                          setAlphaPasswordBusy(false);
+                        }
+                      }}>
+                      {alphaPasswordBusy ? "Activating…" : "Activate recovery"}
+                    </button>
+                    {alphaPasswordMessage ? <p role="status">{alphaPasswordMessage}</p> : null}
+                  </section>
+                ) : null}
 
                 <section className="settings-section-box">
                   <div>

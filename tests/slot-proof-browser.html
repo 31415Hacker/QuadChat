@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Slot proof capability test</title>
+<output id="result">pending</output>
+<script type="module">
+  import { supportsSlotProof, getSlotProofPublicKey, signSlotProof, verifySlotProof } from "../src/crypto/slot-proof.js";
+
+  const output = document.querySelector("#result");
+  try {
+    if (!await supportsSlotProof()) throw new Error("unsupported");
+    const context = {
+      uid: "browser-test", slotType: "google", nonce: "a".repeat(43),
+      action: "grant-channel", sessionId: "00000000-0000-4000-8000-000000000000",
+      requestDigest: "0".repeat(64)
+    };
+    const userKey = crypto.getRandomValues(new Uint8Array(32));
+    try {
+      const publicKey = await getSlotProofPublicKey(context.uid, userKey);
+      const signature = await signSlotProof(context, userKey);
+      if (!await verifySlotProof(context, publicKey, signature) ||
+          await verifySlotProof({ ...context, requestDigest: "1".repeat(64) }, publicKey, signature)) {
+        throw new Error("verification");
+      }
+    } finally {
+      userKey.fill(0);
+    }
+    output.textContent = "pass";
+  } catch {
+    output.textContent = "fail";
+  }
+</script>

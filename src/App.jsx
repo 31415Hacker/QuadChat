@@ -83,6 +83,10 @@ import { checkMessageProfanity } from "./utils/profanity.js";
 import { createMessageWithFallback, isTransientWorkerError, mutateMessageWithFallback, requestWorkerMessage, workerMessagesEnabled } from "./utils/workerMessage.js";
 import { completePendingMessage, mergeInitialMessages } from "./utils/optimisticMessages.js";
 import { createMessageQueue, MESSAGE_QUEUE_LIMIT, MESSAGE_QUEUE_WARNING } from "./utils/messageQueue.js";
+import { createRecoveryKeyring } from "./crypto/recovery.js";
+import { supportsSlotProof } from "./crypto/slot-proof.js";
+import { loadMemberChannelKey, loadStagedPasswordSlot, loadUserSlots, readPasswordStage, writePasswordStage } from "./crypto/firestore.js";
+import { fromBase64 } from "./crypto/primitives.js";
 import { signOutCurrentSession } from "./utils/accountSessions.js";
 import { bootstrapFreshSession, isTransientSessionError, validateSessionUser } from "./utils/sessionBootstrap.js";
 import {
@@ -192,6 +196,14 @@ export default function App() {
   const [user, setUser] = useState(null);
   const authFlowRef = useRef(false);
   const syncAuthRef = useRef(() => {});
+  const alphaKeyringRef = useRef(null);
+  if (!alphaKeyringRef.current) {
+    alphaKeyringRef.current = createRecoveryKeyring({
+      loadSlots: (uid) => loadUserSlots(db, uid),
+      loadStagedPassword: (uid) => loadStagedPasswordSlot(db, uid),
+      loadChannelWrap: (uid, channelId, version) => loadMemberChannelKey(db, uid, channelId, version)
+    });
+  }
   const [sessionUserId, setSessionUserId] = useState(readSessionUserId);
   const [isAuthReady, setIsAuthReady] = useState(false);
   const [sessionValidationPending, setSessionValidationPending] = useState(false);
@@ -994,6 +1006,7 @@ export default function App() {
       // A delayed callback for the previous Firebase identity must not cancel
       // validation already underway for the current one.
       if (!active || authFlowRef.current || auth.currentUser !== firebaseUser) return;
+      if (!firebaseUser) alphaKeyringRef.current.clear();
       const run = ++generation;
       if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
       if (firebaseUser) {
@@ -2193,8 +2206,74 @@ export default function App() {
     }
   }
 
+  async function recoverAlphaPassword(sessionUser, passwordValue) {
+    if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true") return;
+    try {
+      await alphaKeyringRef.current.unlockPassword(sessionUser.uid, passwordValue);
+    } catch (error) {
+      setError(error?.code === "alpha-crypto-unsupported"
+        ? "Signed in, but this browser does not support encrypted-key recovery."
+        : "Signed in, but encrypted-key recovery is unavailable.");
+    }
+  }
+
+  async function provisionAlphaPassword(passwordValue) {
+    if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true" || !user || !passwordValue) throw new Error("Password setup unavailable.");
+    const tokenResult = await user.getIdTokenResult();
+    const sessionId = tokenResult.claims.sessionId;
+    if (typeof sessionId !== "string") throw new Error("Password setup unavailable.");
+    const post = async (path, body) => {
+      const response = await fetch(richPresenceApiUrl(path), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(10000)
+      });
+      if (!response.ok) throw new Error("Password setup unavailable.");
+      return response.json();
+    };
+    const proof = await alphaKeyringRef.current.preparePasswordSlot(user.uid, passwordValue, {
+      sessionId,
+      readStage: (uid) => readPasswordStage(db, uid),
+      writeStage: (uid, slot) => writePasswordStage(db, uid, slot),
+      issueNonce: async (body) => (await post("/alpha/proof-nonce", body)).nonce
+    });
+    await post("/alpha/activate-password", proof);
+  }
+
+  async function recoverAlphaGoogle(sessionUser, freshCredential) {
+    if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true") return;
+    let wrappingKey;
+    try {
+      const slots = await loadUserSlots(db, sessionUser.uid);
+      if (!slots) return;
+      if (!slots.google || !freshCredential) throw new Error("Recovery unavailable.");
+      if (!await supportsSlotProof()) {
+        const error = new Error("Recovery unavailable.");
+        error.code = "alpha-crypto-unsupported";
+        throw error;
+      }
+      const response = await fetch(richPresenceApiUrl("/alpha/google-slot-key"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await sessionUser.getIdToken()}` },
+        body: JSON.stringify({ userId: sessionUser.uid, credential: freshCredential }),
+        signal: AbortSignal.timeout(10000)
+      });
+      if (!response.ok) throw new Error("Recovery unavailable.");
+      const result = await response.json();
+      wrappingKey = fromBase64(result.wrappingKey);
+      await alphaKeyringRef.current.unlockGoogle(sessionUser.uid, wrappingKey);
+    } catch (error) {
+      setError(error?.code === "alpha-crypto-unsupported"
+        ? "Signed in, but this browser does not support encrypted-key recovery."
+        : "Signed in, but encrypted-key recovery is unavailable.");
+    } finally {
+      wrappingKey?.fill(0);
+    }
+  }
+
   async function handleAuth(event) {
     event.preventDefault();
+    alphaKeyringRef.current.clear();
     const cleanName = draftName.trim();
     const cleanEmail = email.trim();
     const cleanPassword = password.trim();
@@ -2227,6 +2306,7 @@ export default function App() {
         const credential = await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
         const sessionUser = await bootstrapFreshSession(auth, db, credential.user);
         await saveUserProfile(sessionUser, cleanName);
+        await recoverAlphaPassword(sessionUser, cleanPassword);
         setDraftName("");
         setEmail("");
         setPassword("");
@@ -2249,7 +2329,8 @@ export default function App() {
     authFlowRef.current = true;
     try {
       const credential = await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
-      await bootstrapFreshSession(auth, db, credential.user);
+      const sessionUser = await bootstrapFreshSession(auth, db, credential.user);
+      await recoverAlphaPassword(sessionUser, cleanPassword);
       setDraftName("");
       setEmail("");
       setPassword("");
@@ -2294,10 +2375,12 @@ export default function App() {
 
   async function signInWithGoogle() {
     setError("");
+    alphaKeyringRef.current.clear();
 
     authFlowRef.current = true;
     try {
       const credential = await signInWithPopup(auth, googleProvider);
+      const freshCredential = import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY === "true" ? await credential.user.getIdToken() : null;
       let sessionUser;
       try {
         sessionUser = await bootstrapFreshSession(auth, db, credential.user);
@@ -2309,6 +2392,7 @@ export default function App() {
         setAuthView("google-gate");
         return;
       }
+      await recoverAlphaGoogle(sessionUser, freshCredential);
       const profileRef = doc(db, "users", sessionUser.uid);
       const profileSnap = await getDoc(profileRef);
 
@@ -2401,6 +2485,10 @@ export default function App() {
       setRequestSubmitted(true);
     } catch (firebaseError) {
       setError(firebaseError.message || "Could not submit request. Try again.");
+    } finally {
+      if (auth.currentUser) await signOutOfFirebase(auth);
+      authFlowRef.current = false;
+      void syncAuthRef.current(auth.currentUser);
     }
   }
 
@@ -2551,6 +2639,7 @@ export default function App() {
   async function signOut() {
     try {
       await signOutCurrentSession(user, () => signOutOfFirebase(auth));
+      alphaKeyringRef.current.clear();
       clearSessionUserId();
       setSessionUserId("");
       setMessage("");
@@ -2561,6 +2650,7 @@ export default function App() {
   }
 
   const handleSessionSignOut = useCallback(async () => {
+    alphaKeyringRef.current.clear();
     setIsSettingsOpen(false);
     clearSessionUserId();
     setSessionUserId("");
@@ -4841,6 +4931,7 @@ export default function App() {
       {isSettingsOpen && user ? (
         <SettingsPage
           onClose={() => setIsSettingsOpen(false)}
+          onProvisionAlphaPassword={import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY === "true" ? provisionAlphaPassword : null}
           onSessionSignOut={handleSessionSignOut}
           settingsTab={settingsTab}
           setSettingsTab={setSettingsTab}

@@ -141,6 +141,56 @@ service cloud.firestore {
       return isDmChannel(channel) && request.auth.uid in dmParticipants(channel);
     }
 
+    // Alpha key material is provisioned by trusted server code only. A member
+    // may read their own wraps, but cannot grant themselves channel access.
+    match /crypto-users/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow write: if false;
+
+      match /channel-keys/{wrapId} {
+        allow read: if signedIn()
+          && request.auth.uid == userId
+          && (resource == null || (
+            resource.data.userId == userId
+            && resource.data.channelId is string
+            && (resource.data.channelId in ["group", "updates", "suggestions"]
+              || isDmParticipant(resource.data.channelId))
+          ));
+        allow write: if false;
+      }
+    }
+
+    // The slot is owner-created and immutable. An activation, stored separately,
+    // must be written by the Worker; staging alone never grants key access.
+    match /crypto-password-staging/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow create: if signedIn() && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['userId', 'kdf', 'iterations', 'salt', 'iv', 'wrappedKey', 'proofPublicKey'])
+        && request.resource.data.keys().hasAll(['userId', 'kdf', 'iterations', 'salt', 'iv', 'wrappedKey', 'proofPublicKey'])
+        && request.resource.data.userId == userId
+        && request.resource.data.kdf == 'PBKDF2-SHA256'
+        && request.resource.data.iterations == 310000
+        && request.resource.data.salt is string
+        && request.resource.data.salt.matches('^[A-Za-z0-9+/]{22}==$')
+        && request.resource.data.iv is string
+        && request.resource.data.iv.matches('^[A-Za-z0-9+/]{16}$')
+        && request.resource.data.wrappedKey is string
+        && request.resource.data.wrappedKey.matches('^[A-Za-z0-9+/]{64}$')
+        && request.resource.data.proofPublicKey is map
+        && request.resource.data.proofPublicKey.keys().hasOnly(['kty', 'crv', 'x'])
+        && request.resource.data.proofPublicKey.keys().hasAll(['kty', 'crv', 'x'])
+        && request.resource.data.proofPublicKey.kty == 'OKP'
+        && request.resource.data.proofPublicKey.crv == 'Ed25519'
+        && request.resource.data.proofPublicKey.x is string
+        && request.resource.data.proofPublicKey.x.matches('^[A-Za-z0-9_-]{43}$');
+      allow update, delete: if false;
+    }
+
+    match /crypto-password-activations/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow write: if false;
+    }
+
     // Messages
     match /messages/{channel} {
       allow read, write: if false;
