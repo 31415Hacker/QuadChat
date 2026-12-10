@@ -55,6 +55,20 @@ export async function unwrapKeyBytes(slot, wrappingKey, additionalData) {
   ));
 }
 
+export async function encryptMessage(text, channelKey, additionalData) {
+  if (typeof text !== "string") throw new Error("Invalid message.");
+  const plaintext = encoder.encode(text);
+  try {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ciphertext = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, ...(additionalData ? { additionalData } : {}) }, channelKey, plaintext
+    );
+    return { v: 2, iv: toBase64(iv), ciphertext: toBase64(ciphertext) };
+  } finally {
+    plaintext.fill(0);
+  }
+}
+
 export async function decryptMessage(envelope, channelKey, additionalData) {
   if (envelope.v !== 2) throw new Error("Unsupported message version.");
   const plaintext = new Uint8Array(await crypto.subtle.decrypt(

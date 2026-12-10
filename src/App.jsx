@@ -87,6 +87,7 @@ import { createRecoveryKeyring } from "./crypto/recovery.js";
 import { supportsSlotProof } from "./crypto/slot-proof.js";
 import { loadMemberChannelKey, loadStagedPasswordSlot, loadUserSlots, readPasswordStage, writePasswordStage } from "./crypto/firestore.js";
 import { fromBase64 } from "./crypto/primitives.js";
+import { writeAlphaTextMessage } from "./crypto/alpha-message.js";
 import { signOutCurrentSession } from "./utils/accountSessions.js";
 import { bootstrapFreshSession, isTransientSessionError, validateSessionUser } from "./utils/sessionBootstrap.js";
 import {
@@ -3664,6 +3665,10 @@ export default function App() {
   }
 
   async function sendAudioRecording(blob, duration) {
+    if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") {
+      setError("Voice messages are unavailable in encrypted alpha mode.");
+      return;
+    }
     const file = new File([blob], "Voice message.webm", {
       type: "audio/webm"
     });
@@ -3878,6 +3883,10 @@ export default function App() {
   }
 
   const handleRsvp = useCallback(async (messageId, status, customText) => {
+    if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") {
+      setError("RSVPs are unavailable in encrypted alpha mode.");
+      return;
+    }
     if (!sessionUserId || !activeChannel || !messageId) return;
     const ref = doc(db, "messages", activeChannel, "messages", messageId);
     const update = !status ? { [`rsvps.${sessionUserId}`]: deleteField() } : {
@@ -4048,6 +4057,7 @@ export default function App() {
   }, [user, activeChannel]);
 
   async function addMessageWithOptimisticState(data, { assetIds, voiceAssetId, messageRef = doc(messagesRef(activeChannel)), optimisticAlready = false } = {}) {
+    if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") throw new Error("This message type is unavailable in encrypted alpha mode.");
     const optimisticMessage = {
       id: messageRef.id,
       ...data,
@@ -4127,6 +4137,43 @@ export default function App() {
 
   async function sendMessage(event) {
     event.preventDefault();
+
+    if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") {
+      if (editingMessage || pendingFiles.length || replyTo || isRecording || isRecordingPaused || message.trim().startsWith("?")) {
+        setError("Edits, attachments, replies, recordings, and commands are unavailable in encrypted alpha mode.");
+        return;
+      }
+      if (isJinxMuted || (!isCurrentUserAdmin && isProfileMuted(currentProfile))) {
+        setError("You cannot send messages while muted.");
+        return;
+      }
+      const text = message.trim();
+      if (!text || !sessionUserId || !user || isSending) return;
+      if (activeChannel === "updates" && !isCurrentUserDeveloper) {
+        setError("Only developers can post in Updates.");
+        return;
+      }
+      const ref = doc(messagesRef(activeChannel));
+      setIsSending(true);
+      setError("");
+      try {
+        await writeAlphaTextMessage({ channelId: activeChannel, messageId: ref.id, userId: sessionUserId, text }, {
+          readCurrentVersion: async (channel) => {
+            const snapshot = await getDocFromServer(doc(db, "crypto-channel-keys", channel));
+            if (!snapshot.exists() || snapshot.data().channelId !== channel) throw new Error("Encrypted channel key unavailable.");
+            return snapshot.data().currentVersion;
+          },
+          getChannelKey: (channel, version) => alphaKeyringRef.current.getChannelKey(channel, version),
+          writeEncrypted: (payload) => setDoc(ref, { ...payload, createdAt: serverTimestamp() })
+        });
+        setMessage("");
+      } catch {
+        setError("Encrypted message could not be sent. Your message was not sent as plaintext.");
+      } finally {
+        setIsSending(false);
+      }
+      return;
+    }
 
     if (isJinxMuted) {
       setError("You're jinxed! Someone else must mention your @username three times to unjinx you.");
@@ -4373,6 +4420,10 @@ export default function App() {
   }
 
   async function toggleUserMute(profile) {
+    if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") {
+      setError("Moderation messages are unavailable in encrypted alpha mode.");
+      return;
+    }
     if (!isCurrentUserAdmin || !profile) return;
 
     const targetName = getProfileName(profile, profile.email || "");
@@ -4423,6 +4474,10 @@ export default function App() {
   }
 
   async function toggleVoiceMute(profile) {
+    if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") {
+      setError("Moderation messages are unavailable in encrypted alpha mode.");
+      return;
+    }
     if (!isCurrentUserAdmin || !profile || profile.isAdmin || isAdminEmail(profile.email)) return;
 
     const targetName = getProfileName(profile, profile.email || "");
@@ -4509,6 +4564,10 @@ export default function App() {
   };
 
   async function createPoll({ question, options, maxChoices, allowCustom }) {
+    if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") {
+      setError("Polls are unavailable in encrypted alpha mode.");
+      return;
+    }
     if (!sessionUserId || options.length < 2 || options.length > 20) return;
     const release = reserveMessage();
     if (!release) return;
@@ -4523,6 +4582,10 @@ export default function App() {
   }
 
   const handlePollVote = useCallback(async (poll, optionIndex) => {
+    if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") {
+      setError("Poll voting is unavailable in encrypted alpha mode.");
+      return;
+    }
     if (typeof optionIndex === "string" && optionIndex.startsWith("custom:")) {
       await workerMessageMutation({ action: "customVote", channel: activeChannel, messageId: poll.id, text: optionIndex.slice(7) }, () => updateDoc(doc(db, "messages", activeChannel, "messages", poll.id), { [`pollCustomVotes.${sessionUserId}`]: optionIndex.slice(7) }));
       return;

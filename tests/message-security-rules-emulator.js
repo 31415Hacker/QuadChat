@@ -35,6 +35,18 @@ for (const uid of ["alice", "bob", "eve"]) {
 }
 const channel = "dm_alice_bob";
 await fire(`dms/${channel}`, "PATCH", { fields: { participants: { arrayValue: { values: [str("alice"), str("bob")] } } } });
+await fire("crypto-channel-keys/group", "PATCH", { fields: { channelId: str("group"), currentVersion: { integerValue: "4" } } });
+const encryptedFields = { userId: str("alice"), createdAt: { timestampValue: "2026-01-01T00:00:00Z" },
+  encrypted: { mapValue: { fields: { v: { integerValue: "2" }, keyVersion: { integerValue: "4" },
+    iv: str("A".repeat(16)), ciphertext: str("A".repeat(24)) } } } };
+assert.equal((await fire("messages/group/messages/alpha-ok", "PATCH", { fields: encryptedFields }, "alice")).ok, true,
+  "current encrypted version can be written");
+const stale = structuredClone(encryptedFields);
+stale.encrypted.mapValue.fields.keyVersion = { integerValue: "3" };
+assert.equal((await fire("messages/group/messages/alpha-stale", "PATCH", { fields: stale }, "alice")).status, 403,
+  "stale encrypted version is denied");
+assert.equal((await fire("messages/group/messages/alpha-dual", "PATCH", { fields: { ...encryptedFields, text: str("plaintext") } }, "alice")).status, 403,
+  "encrypted payload cannot include plaintext");
 await fire("crypto-users/alice", "PATCH", { fields: { userId: str("alice"), keySlots: { mapValue: { fields: {} } } } });
 await fire("crypto-users/alice/channel-keys/dm_alice_bob__2", "PATCH", { fields: { userId: str("alice"), channelId: str(channel) } });
 assert.equal((await fire("crypto-users/alice", "GET", undefined, "alice")).ok, true, "owner can read their slot record");

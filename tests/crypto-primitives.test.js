@@ -3,12 +3,24 @@ import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import {
   MEDIA_CHUNK_SIZE, derivePasswordKey, importAesKey, wrapKeyBytes, unwrapKeyBytes,
-  encryptMediaChunk, decryptMediaChunk
+  encryptMediaChunk, decryptMediaChunk, encryptMessage, decryptMessage
 } from "../src/crypto/primitives.js";
 import { createGoogleSlot, createPasswordSlot, unlockGoogleSlot, unlockPasswordSlot, unwrapMemberChannelKey, wrapMemberChannelKey } from "../src/crypto/slots.js";
 import { decryptMedia, encryptMedia } from "../src/crypto/media.js";
 
 globalThis.crypto ??= webcrypto;
+
+test("message encryption authenticates content and context", async () => {
+  const key = await importAesKey(crypto.getRandomValues(new Uint8Array(32)));
+  const context = new TextEncoder().encode("channel:group");
+  const envelope = await encryptMessage("private message", key, context);
+  assert.equal(JSON.stringify(envelope).includes("private message"), false);
+  assert.equal(await decryptMessage(envelope, key, context), "private message");
+  await assert.rejects(decryptMessage(envelope, key, new TextEncoder().encode("channel:other")));
+  const bytes = Uint8Array.from(atob(envelope.ciphertext), (value) => value.charCodeAt(0));
+  bytes[0] ^= 1;
+  await assert.rejects(decryptMessage({ ...envelope, ciphertext: btoa(String.fromCharCode(...bytes)) }, key, context));
+});
 
 test("password wrapped key can be recovered without browser storage", async () => {
   const salt = crypto.getRandomValues(new Uint8Array(16));

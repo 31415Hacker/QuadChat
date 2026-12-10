@@ -191,6 +191,13 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Only the authority's public version pointer is readable by members.
+    // Key version subdocuments remain server-only.
+    match /crypto-channel-keys/{channel} {
+      allow read: if signedIn() && (channel in ["group", "updates", "suggestions"] || isDmParticipant(channel));
+      allow write: if false;
+    }
+
     // Messages
     match /messages/{channel} {
       allow read, write: if false;
@@ -198,6 +205,30 @@ service cloud.firestore {
 
     match /messages/{channel}/messages/{messageId} {
       allow read: if signedIn() && (!isDmChannel(channel) || isDmParticipant(channel));
+
+      allow create: if isActiveUser()
+        && isNotMuted() && isNotJinxMuted()
+        && (channel in ["group", "updates", "suggestions"] || isDmParticipant(channel))
+        && (channel != "updates" || isDeveloper())
+        && request.resource.data.keys().hasOnly(["userId", "createdAt", "encrypted"])
+        && request.resource.data.keys().hasAll(["userId", "createdAt", "encrypted"])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.encrypted is map
+        && request.resource.data.encrypted.keys().hasOnly(["v", "iv", "ciphertext", "keyVersion"])
+        && request.resource.data.encrypted.keys().hasAll(["v", "iv", "ciphertext", "keyVersion"])
+        && request.resource.data.encrypted.v == 2
+        && request.resource.data.encrypted.keyVersion is int
+        && request.resource.data.encrypted.keyVersion > 0
+        && request.resource.data.encrypted.iv is string
+        && request.resource.data.encrypted.iv.matches('^[A-Za-z0-9+/]{16}$')
+        && request.resource.data.encrypted.ciphertext is string
+        && request.resource.data.encrypted.ciphertext.size() >= 24
+        && request.resource.data.encrypted.ciphertext.size() <= 4096
+        && request.resource.data.encrypted.ciphertext.matches('^[A-Za-z0-9+/]+={0,2}$')
+        && exists(/databases/$(database)/documents/crypto-channel-keys/$(channel))
+        && get(/databases/$(database)/documents/crypto-channel-keys/$(channel)).data.channelId == channel
+        && get(/databases/$(database)/documents/crypto-channel-keys/$(channel)).data.currentVersion == request.resource.data.encrypted.keyVersion;
 
       allow create: if isActiveUser()
         && isNotMuted()
