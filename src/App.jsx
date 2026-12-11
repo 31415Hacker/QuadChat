@@ -82,7 +82,7 @@ import {
 } from "./utils/messages.jsx";
 import { checkMessageProfanity } from "./utils/profanity.js";
 import { createMessageWithFallback, isTransientWorkerError, mutateMessageWithFallback, requestWorkerMessage, workerMessagesEnabled } from "./utils/workerMessage.js";
-import { completePendingMessage, mergeInitialMessages } from "./utils/optimisticMessages.js";
+import { completePendingMessage, mergeInitialMessages, mergeSnapshotMessage } from "./utils/optimisticMessages.js";
 import { createMessageQueue, MESSAGE_QUEUE_LIMIT, MESSAGE_QUEUE_WARNING } from "./utils/messageQueue.js";
 import { createRecoveryKeyring } from "./crypto/recovery.js";
 import { supportsSlotProof } from "./crypto/slot-proof.js";
@@ -1771,7 +1771,7 @@ export default function App() {
                     : next;
                 }
                 const next = prev.slice();
-                next[existingIndex] = msg.deleted ? msg : { ...next[existingIndex], ...msg, pending: change.doc.metadata.hasPendingWrites };
+                next[existingIndex] = mergeSnapshotMessage(next[existingIndex], msg, change.doc.metadata.hasPendingWrites);
                 return next;
               });
               if (change.type === "added") {
@@ -1820,7 +1820,7 @@ export default function App() {
                     : next;
                 }
                 const next = prev.slice();
-                next[existingIndex] = msg.deleted ? msg : { ...next[existingIndex], ...msg, pending: change.doc.metadata.hasPendingWrites };
+                next[existingIndex] = mergeSnapshotMessage(next[existingIndex], msg, change.doc.metadata.hasPendingWrites);
                 return next;
               });
             } else if (change.type === "modified") {
@@ -1832,7 +1832,7 @@ export default function App() {
                 const idx = prev.findIndex((m) => m.id === msg.id);
                 if (idx === -1) return prev;
                 const next = prev.slice();
-                next[idx] = msg.deleted ? msg : { ...next[idx], ...msg, pending: change.doc.metadata.hasPendingWrites };
+                next[idx] = mergeSnapshotMessage(next[idx], msg, change.doc.metadata.hasPendingWrites);
                 return next;
               });
             } else if (change.type === "removed") {
@@ -3875,28 +3875,43 @@ export default function App() {
     }
     const safeReply = reply ? decodeAlphaReply(encodeAlphaReply("reply", reply)).replyTo : null;
     files.forEach(validateAlphaFile);
-    const version = await getOrCreateAlphaChannelVersion(channel, uid);
-    const key = await getAlphaChannelKey(channel, version);
-    const attachments = [];
-    for (const file of files) {
-      const attachment = await createAlphaAttachment(file, key, {
-        channelId: channel, keyVersion: version, cloudName: import.meta.env.VITE_CLOUDINARY_CLOUD_NAME
-      }, async (ciphertext) => {
-        if (auth.currentUser?.uid !== uid || activeChannelRef.current !== channel) throw new Error("Upload cancelled.");
-        // .dat: Cloudinary rejects the .bin extension for raw uploads.
-        return uploadToCloudinary(new File([ciphertext], "encrypted.dat", { type: "application/octet-stream" }),
-          "encrypted", { resourceType: "raw" });
-      });
-      attachments.push(attachment);
-    }
-    if (auth.currentUser?.uid !== uid || activeChannelRef.current !== channel) throw new Error("Upload cancelled.");
-    const content = encodeAlphaMediaMessage({ text, attachments, replyTo: safeReply, voice, duration });
     const ref = doc(messagesRef(channel));
-    await writeAlphaTextMessage({ channelId: channel, messageId: ref.id, userId: uid, text: content }, {
-      readCurrentVersion: async () => version,
-      getChannelKey: async () => key,
-      writeEncrypted: (payload) => setDoc(ref, { ...payload, createdAt: serverTimestamp() })
-    });
+    // The whole encryption + upload pipeline can take a while, so the sender sees
+    // the queued message (with its sending spinner) before any of it starts.
+    setMessages((prev) => [...prev, {
+      id: ref.id, userId: uid, ...(text ? { text } : {}),
+      ...(safeReply ? { replyTo: safeReply } : {}),
+      ...(voice
+        ? { isFile: true, fileName: files[0].name || "Voice message.webm", fileType: files[0].type || "audio/webm", duration }
+        : { attachments: files.map((file) => ({ name: file.name, type: file.type || "application/octet-stream" })) }),
+      createdAt: Timestamp.now(), pending: true, pendingChannel: channel, optimistic: true
+    }]);
+    try {
+      const version = await getOrCreateAlphaChannelVersion(channel, uid);
+      const key = await getAlphaChannelKey(channel, version);
+      const attachments = [];
+      for (const file of files) {
+        const attachment = await createAlphaAttachment(file, key, {
+          channelId: channel, keyVersion: version, cloudName: import.meta.env.VITE_CLOUDINARY_CLOUD_NAME
+        }, async (ciphertext) => {
+          if (auth.currentUser?.uid !== uid || activeChannelRef.current !== channel) throw new Error("Upload cancelled.");
+          // .dat: Cloudinary rejects the .bin extension for raw uploads.
+          return uploadToCloudinary(new File([ciphertext], "encrypted.dat", { type: "application/octet-stream" }),
+            "encrypted", { resourceType: "raw" });
+        });
+        attachments.push(attachment);
+      }
+      if (auth.currentUser?.uid !== uid || activeChannelRef.current !== channel) throw new Error("Upload cancelled.");
+      const content = encodeAlphaMediaMessage({ text, attachments, replyTo: safeReply, voice, duration });
+      await writeAlphaTextMessage({ channelId: channel, messageId: ref.id, userId: uid, text: content }, {
+        readCurrentVersion: async () => version,
+        getChannelKey: async () => key,
+        writeEncrypted: (payload) => setDoc(ref, { ...payload, createdAt: serverTimestamp() })
+      });
+    } catch (error) {
+      setMessages((prev) => prev.filter((item) => item.id !== ref.id));
+      throw error;
+    }
   }
 
   async function sendAudioRecording(blob, duration) {
@@ -4461,18 +4476,28 @@ export default function App() {
           setError("Send commands without attachments.");
           return;
         }
+        const queuedFiles = pendingFiles;
+        const queuedText = message.trim();
+        const queuedReply = replyTo;
+        // Hand the composer over to the queued message immediately; encrypting
+        // and uploading happens behind the spinner on the message itself.
         setIsSending(true);
         setError("");
+        setMessage("");
+        setPendingFiles([]);
+        setReplyTo(null);
         try {
-          await sendAlphaMedia(pendingFiles.map((item) => item.file), { text: message.trim(), reply: replyTo });
-          pendingFiles.forEach((item) => { if (item.previewUrl) URL.revokeObjectURL(item.previewUrl); });
-          setPendingFiles([]);
-          setMessage("");
-          setReplyTo(null);
+          await sendAlphaMedia(queuedFiles.map((item) => item.file), { text: queuedText, reply: queuedReply });
+          queuedFiles.forEach((item) => { if (item.previewUrl) URL.revokeObjectURL(item.previewUrl); });
         } catch (error) {
           console.error("[alpha-media] attachment send failed", error?.status || "", error?.message || "");
           const detail = Number.isInteger(error?.status) && typeof error?.message === "string"
             ? error.message.replace(/[^\x20-\x7E]/g, " ").slice(0, 160) : "";
+          queuedFiles.forEach((item) => { if (item.previewUrl) URL.revokeObjectURL(item.previewUrl); });
+          setMessage((current) => current || queuedText);
+          if (queuedReply) setReplyTo((current) => current || queuedReply);
+          setPendingFiles((current) => current.length ? current
+            : queuedFiles.map((item) => ({ ...item, previewUrl: getFilePreview(item.file) })));
           setError(`Could not send encrypted attachments${detail ? `: ${detail}` : ""}. No plaintext was uploaded.`);
         } finally {
           setIsSending(false);
@@ -4494,24 +4519,51 @@ export default function App() {
         return;
       }
       const ref = doc(messagesRef(activeChannel));
+      const optimisticChannel = activeChannel;
+      const queuedReply = replyTo;
+      const commandInput = isAlphaCommand(input);
+      let queued = false;
+      // Queue the message in the list immediately with the sending spinner. The
+      // encrypted document replaces this preview as soon as it is observed.
+      const queueMessage = () => {
+        queued = true;
+        if (activeChannelRef.current !== optimisticChannel) return;
+        setMessages((prev) => [...prev, {
+          id: ref.id, userId: sessionUserId, text: input,
+          ...(queuedReply ? { replyTo: queuedReply } : {}),
+          createdAt: Timestamp.now(), pending: true, pendingChannel: optimisticChannel, optimistic: true
+        }]);
+        // Only clear the composer if it still holds what was sent, so a fall-through
+        // command cannot wipe a draft typed while it was running.
+        setMessage((current) => (current.trim() === input ? "" : current));
+        setReplyTo((current) => (current === queuedReply ? null : current));
+      };
       setIsSending(true);
       setError("");
+      // Commands run before anything is written, so only queue them if the text
+      // ends up as a real message (e.g. an unrecognized command for a non-admin).
+      if (!commandInput) queueMessage();
       let actionCompleted = false;
       try {
         const command = await resolveAlphaCommand(input, runAdminCommand);
-        if (command.handled) return;
+        if (command.handled) {
+          setMessage((current) => current || input);
+          if (queuedReply) setReplyTo((current) => current || queuedReply);
+          return;
+        }
+        if (!queued) queueMessage();
         actionCompleted = command.actionCompleted;
-        if (actionCompleted) setMessage("");
-        const text = replyTo ? encodeAlphaReply(command.text, replyTo) :
+        const text = queuedReply ? encodeAlphaReply(command.text, queuedReply) :
           actionCompleted ? encodeAlphaAnnouncement(command.text) : command.text;
         await writeAlphaTextMessage({ channelId: activeChannel, messageId: ref.id, userId: sessionUserId, text }, {
           readCurrentVersion: (channel) => getOrCreateAlphaChannelVersion(channel, sessionUserId),
           getChannelKey: (channel, version) => alphaKeyringRef.current.getChannelKey(channel, version),
           writeEncrypted: (payload) => setDoc(ref, { ...payload, createdAt: serverTimestamp() })
         });
-        setMessage("");
-        setReplyTo(null);
       } catch {
+        setMessages((prev) => prev.filter((item) => item.id !== ref.id));
+        setMessage((current) => current || input);
+        if (queuedReply) setReplyTo((current) => current || queuedReply);
         setError(actionCompleted && isAlphaCommand(input)
           ? "The command completed, but its encrypted announcement could not be sent. Check the result before retrying."
           : isAlphaCommand(input)

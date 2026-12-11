@@ -195,6 +195,9 @@ function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, p
     isAdminEmail(sender?.email || "") || isDeveloperEmail(sender?.email || "");
   const decoded = decodeAlphaAnnouncement(text?.text, privileged);
   const reply = text?.replyTo;
+  // A queued message carries the sender's plaintext until the encrypted document
+  // is acknowledged, so show it instead of blanking out during decryption.
+  const pendingPlaintext = text === null && item.pending && typeof item.text === "string" ? item.text : "";
   return <>
     {reply ? <div className="reply-card" role="button" tabIndex={0}
       onClick={() => onJumpToMessage(reply)}
@@ -210,8 +213,13 @@ function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, p
     {text?.attachments?.map((attachment, index) => <EncryptedAttachment key={index} attachment={attachment}
       channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration} voice={text.voice}
       onPreviewFile={onPreviewFile} />)}
-    {text === null || decoded.text ? <div className="message-text"><p>{text === null ? "Encrypted message unavailable." :
-      renderMessageText(decoded.text, profiles, decoded.adminCommand, sessionUserId, null, knownNames)}</p></div> : null}
+    {text === null && !item.pending ? <div className="message-text"><p>Encrypted message unavailable.</p></div>
+      : text === null && pendingPlaintext ? <div className="message-text"><p>
+        {renderMessageText(pendingPlaintext, profiles, false, sessionUserId, null, knownNames)}
+      </p></div>
+      : text !== null && decoded.text ? <div className="message-text"><p>
+        {renderMessageText(decoded.text, profiles, decoded.adminCommand, sessionUserId, null, knownNames)}
+      </p></div> : null}
   </>;
 }
 
