@@ -1,12 +1,34 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
-import { createPasswordSlot, createGoogleSlot, wrapMemberChannelKey } from "../src/crypto/slots.js";
+import { createPasswordSlot, createGoogleSlot, unlockPasswordSlot, wrapMemberChannelKey } from "../src/crypto/slots.js";
 import { createRecoveryKeyring } from "../src/crypto/recovery.js";
 import { deriveChannelRecipient } from "../src/crypto/channel-recipient.js";
 import { sealChannelDelivery } from "../src/crypto/channel-delivery.js";
 
 globalThis.crypto ??= webcrypto;
+
+test("password-change preparation verifies the current password and preserves the user key", async () => {
+  const userKey = crypto.getRandomValues(new Uint8Array(32));
+  const original = await createPasswordSlot("alice", "old fixture", userKey);
+  const staged = { userId: "alice", slot: original, updateTime: "version-one", activatedUpdateTime: "version-one" };
+  const ring = createRecoveryKeyring({ loadSlots: async () => null, loadStagedPassword: async () => staged,
+    loadChannelWrap: async () => null });
+  await ring.unlockPassword("alice", "old fixture");
+  await assert.rejects(ring.preparePasswordChange("alice", "incorrect", "new fixture"));
+  const result = await ring.preparePasswordChange("alice", "old fixture", "new fixture");
+  assert.equal(result.previousUpdateTime, "version-one");
+  assert.deepEqual(result.slot.proofPublicKey, original.proofPublicKey);
+  const recovered = await unlockPasswordSlot("alice", "new fixture", result.slot);
+  assert.deepEqual(recovered, userKey);
+  assert.notEqual(result.slot.wrappedKey, original.wrappedKey);
+  assert.equal(staged.slot, original);
+  staged.activatedUpdateTime = "different-version";
+  await assert.rejects(ring.preparePasswordChange("alice", "old fixture", "new fixture"), /unavailable/);
+  recovered.fill(0);
+  userKey.fill(0);
+  ring.clear();
+});
 
 test("password bootstrap rejects unsupported recipient crypto before creating a stage", async () => {
   let wrote = false;

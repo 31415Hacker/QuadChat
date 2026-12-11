@@ -44,6 +44,33 @@ export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadChannelD
 
   return {
     clear,
+    // Prepare only: no stored slot or activation is modified. A server-side
+    // version-checked rotation protocol is required before this can be used.
+    async preparePasswordChange(uid, currentPassword, newPassword) {
+      if (!userKey || identity !== uid || !loadStagedPassword ||
+          typeof currentPassword !== "string" || !currentPassword ||
+          typeof newPassword !== "string" || !newPassword) throw new Error("Password change unavailable.");
+      const current = generation;
+      const staged = await loadStagedPassword(uid);
+      if (current !== generation || !staged || staged.userId !== uid || !staged.updateTime ||
+          staged.updateTime !== staged.activatedUpdateTime || !staged.slot) throw new Error("Password change unavailable.");
+      const matchesCurrentKey = async (password, slot) => {
+        const opened = await unlockPasswordSlot(uid, password, slot);
+        try {
+          if (current !== generation || !userKey) throw new Error("Recovery cancelled.");
+          let difference = 0;
+          for (let index = 0; index < opened.length; index++) difference |= opened[index] ^ userKey[index];
+          if (difference !== 0) throw new Error("Password change unavailable.");
+        } finally {
+          opened.fill(0);
+        }
+      };
+      await matchesCurrentKey(currentPassword, staged.slot);
+      const slot = await createPasswordSlot(uid, newPassword, userKey);
+      await matchesCurrentKey(newPassword, slot);
+      if (current !== generation) throw new Error("Recovery cancelled.");
+      return { slot, previousUpdateTime: staged.updateTime };
+    },
     async getRecipientPublicKey(uid) {
       if (!userKey || identity !== uid) throw new Error("Keyring is locked.");
       const current = generation;
