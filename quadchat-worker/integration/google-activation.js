@@ -36,11 +36,20 @@ it("enrolls and recovers a staged Google key with the Worker and Firestore emula
   expect((await write(`users/${uid}/loginSessions/${sessionId}`, {
     uid: str(uid), sessionId: str(sessionId), status: str("active"), revoked: { booleanValue: false }
   })).ok).toBe(true);
+  let revokeDuringReservation = false;
   const original = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
     const target = String(url);
     if (target.includes("/service_accounts/v1/jwk/")) return Response.json({ keys: [jwk] });
     if (target === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "owner", expires_in: 3600 });
     if (target.startsWith("https://firestore.googleapis.com/v1/")) {
+      if (revokeDuringReservation && target.endsWith("/documents:commit") &&
+          typeof options?.body === "string" && options.body.includes("/crypto-google-salts/")) {
+        revokeDuringReservation = false;
+        const removed = await nativeFetch(`${base}/users/${uid}/loginSessions/${sessionId}`, {
+          method: "DELETE", headers: { Authorization: "Bearer owner" }
+        });
+        expect(removed.ok).toBe(true);
+      }
       return nativeFetch(target.replace("https://firestore.googleapis.com/v1", "http://127.0.0.1:18080/v1"), options);
     }
     throw new Error("Unexpected upstream.");
@@ -78,6 +87,12 @@ it("enrolls and recovers a staged Google key with the Worker and Firestore emula
         const stage = await readStage(), activation = await read("crypto-google-activations");
         return stage && activation && { ...stage, userId: uid, activatedUpdateTime: activation.fields.stagedUpdateTime.timestampValue };
       } });
+    revokeDuringReservation = true;
+    expect((await post("/alpha/google-slot-key", { userId: uid, credential: freshCredential })).status).toBe(403);
+    expect((await nativeFetch(`${base}/crypto-google-salts/${uid}`, { headers: { Authorization: "Bearer owner" } })).status).toBe(404);
+    expect((await write(`users/${uid}/loginSessions/${sessionId}`, {
+      uid: str(uid), sessionId: str(sessionId), status: str("active"), revoked: { booleanValue: false }
+    })).ok).toBe(true);
     const keyResponse = await post("/alpha/google-slot-key", { userId: uid, credential: freshCredential });
     expect(keyResponse.status).toBe(200);
     const keyResult = await keyResponse.json();

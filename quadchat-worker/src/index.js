@@ -1802,8 +1802,17 @@ export default {
                   return reservation.fields?.salt?.stringValue;
                 },
                 createIfAbsent: async (owner, candidate) => {
+                  const sessionPath = `users/${identity.uid}/loginSessions`;
+                  const session = await readFirestoreDoc(account, sessionPath, identity.sessionId);
+                  if (!session?.updateTime || session.fields?.uid?.stringValue !== identity.uid ||
+                      session.fields?.sessionId?.stringValue !== identity.sessionId ||
+                      session.fields?.status?.stringValue !== "active" ||
+                      (session.fields?.revoked && session.fields.revoked.booleanValue !== false)) throw new Error();
                   try {
                     await commitFirestoreWrites(account, [{
+                      verify: `${databasePath(account)}/documents/${sessionPath}/${identity.sessionId}`,
+                      currentDocument: { updateTime: session.updateTime }
+                    }, {
                       update: { name: `${databasePath(account)}/documents/crypto-google-salts/${owner}`, fields: {
                         userId: { stringValue: owner }, salt: { stringValue: candidate }
                       } },
