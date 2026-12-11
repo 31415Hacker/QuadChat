@@ -248,6 +248,20 @@ service cloud.firestore {
     }
 
     match /messages/{channel}/messages/{messageId} {
+      function validCurrentEncryptedEnvelope(encrypted) {
+        return encrypted is map
+          && encrypted.keys().hasOnly(["v", "iv", "ciphertext", "keyVersion"])
+          && encrypted.keys().hasAll(["v", "iv", "ciphertext", "keyVersion"])
+          && encrypted.v == 2
+          && encrypted.keyVersion is int && encrypted.keyVersion > 0
+          && encrypted.iv is string && encrypted.iv.matches('^[A-Za-z0-9+/]{16}$')
+          && encrypted.ciphertext is string
+          && encrypted.ciphertext.size() >= 24 && encrypted.ciphertext.size() <= 4096
+          && encrypted.ciphertext.matches('^[A-Za-z0-9+/]+={0,2}$')
+          && exists(/databases/$(database)/documents/crypto-channel-keys/$(channel))
+          && get(/databases/$(database)/documents/crypto-channel-keys/$(channel)).data.channelId == channel
+          && get(/databases/$(database)/documents/crypto-channel-keys/$(channel)).data.currentVersion == encrypted.keyVersion;
+      }
       allow read: if signedIn() && (!isDmChannel(channel) || isDmParticipant(channel));
 
       allow create: if isActiveUser()
@@ -321,6 +335,16 @@ service cloud.firestore {
           || (
         isNotMuted()
         && (
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(["encrypted", "edited", "editedAt"])
+            && ("encrypted" in resource.data)
+            && (request.auth.uid == resource.data.userId || isAdmin() || isDeveloper())
+            && isActiveUser() && isNotJinxMuted()
+            && request.resource.data.edited == true
+            && request.resource.data.editedAt == request.time
+            && validCurrentEncryptedEnvelope(request.resource.data.encrypted)
+          )
+          ||
           (
             request.auth.uid == resource.data.userId
              && !("encrypted" in resource.data)

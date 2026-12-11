@@ -92,8 +92,8 @@ import { fromBase64 } from "./crypto/primitives.js";
 import { clearGoogleSessionRecovery, readGoogleSessionRecovery, saveGoogleSessionRecovery } from "./crypto/google-session-recovery.js";
 import { recoveryStep } from "./crypto/recovery-diagnostics.js";
 import { automaticPasswordRecovery } from "./crypto/automatic-password-recovery.js";
-import { writeAlphaTextMessage } from "./crypto/alpha-message.js";
-import { encodeAlphaAnnouncement, isAlphaCommand, resolveAlphaCommand } from "./crypto/alpha-command.js";
+import { readAlphaTextMessage, writeAlphaTextMessage } from "./crypto/alpha-message.js";
+import { decodeAlphaAnnouncement, encodeAlphaAnnouncement, isAlphaCommand, resolveAlphaCommand } from "./crypto/alpha-command.js";
 import { signOutCurrentSession } from "./utils/accountSessions.js";
 import { bootstrapFreshSession, isTransientSessionError, validateSessionUser } from "./utils/sessionBootstrap.js";
 import {
@@ -4125,13 +4125,24 @@ export default function App() {
     }
   }, [ask, activeChannel, activeName, sessionUserId]);
 
-  const startEditMessage = useCallback((item) => {
+  const startEditMessage = useCallback(async (item) => {
     setOpenMessageMenuId("");
     setReplyTo(null);
-    setEditingMessage({ id: item.id, text: typeof item.text === "string" ? item.text : "" });
-    setMessage(typeof item.text === "string" ? item.text : "");
-    setTimeout(() => composerInputRef.current?.focus(), 0);
-  }, []);
+    try {
+      const value = item.encrypted
+        ? await readAlphaTextMessage({ channelId: activeChannel, messageId: item.id, userId: item.userId,
+          encrypted: item.encrypted }, { getChannelKey: getAlphaChannelKey })
+        : (typeof item.text === "string" ? item.text : "");
+      if (activeChannelRef.current !== activeChannel) return;
+      const decoded = decodeAlphaAnnouncement(value, true);
+      setEditingMessage({ id: item.id, text: decoded.text, userId: item.userId, channelId: activeChannel,
+        encrypted: item.encrypted || null, adminAnnouncement: decoded.adminCommand });
+      setMessage(decoded.text);
+      setTimeout(() => composerInputRef.current?.focus(), 0);
+    } catch {
+      setError("Could not unlock this message for editing.");
+    }
+  }, [activeChannel, getAlphaChannelKey]);
 
   async function runSearch() {
     const queryText = searchQuery.trim().toLowerCase();
@@ -4305,8 +4316,55 @@ export default function App() {
     event.preventDefault();
 
     if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") {
-      if (editingMessage || pendingFiles.length || replyTo || isRecording || isRecordingPaused) {
-        setError("Edits, attachments, replies, and recordings are unavailable in encrypted alpha mode.");
+      if (editingMessage) {
+        const text = message.trim();
+        if (isSending || !user || !sessionUserId) return;
+        if (!text) {
+          setEditingMessage(null);
+          setMessage("");
+          return;
+        }
+        if (!editingMessage.encrypted || editingMessage.channelId !== activeChannel) {
+          setError("Only encrypted messages in this channel can be edited in encrypted alpha mode.");
+          return;
+        }
+        setIsSending(true);
+        setError("");
+        try {
+          const ref = doc(messagesRef(activeChannel), editingMessage.id);
+          await writeAlphaTextMessage({
+            channelId: activeChannel, messageId: editingMessage.id, userId: editingMessage.userId,
+            text: editingMessage.adminAnnouncement ? encodeAlphaAnnouncement(text) : text
+          }, {
+            readCurrentVersion: async (channel) => {
+              const snapshot = await getDocFromServer(doc(db, "crypto-channel-keys", channel));
+              if (!snapshot.exists() || snapshot.data().channelId !== channel) throw new Error("Channel key unavailable.");
+              return snapshot.data().currentVersion;
+            },
+            getChannelKey: getAlphaChannelKey,
+            writeEncrypted: async ({ encrypted }) => runTransaction(db, async (transaction) => {
+              const snapshot = await transaction.get(ref);
+              const current = snapshot.data();
+              const original = editingMessage.encrypted;
+              if (!snapshot.exists() || current?.userId !== editingMessage.userId ||
+                  current?.encrypted?.iv !== original.iv || current?.encrypted?.ciphertext !== original.ciphertext ||
+                  current?.encrypted?.keyVersion !== original.keyVersion) {
+                throw new Error("Message changed while editing.");
+              }
+              transaction.update(ref, { encrypted, edited: true, editedAt: serverTimestamp() });
+            })
+          });
+          setEditingMessage(null);
+          setMessage("");
+        } catch {
+          setError("Could not save the encrypted edit. The message may have changed or your keys may be unavailable.");
+        } finally {
+          setIsSending(false);
+        }
+        return;
+      }
+      if (pendingFiles.length || replyTo || isRecording || isRecordingPaused) {
+        setError("Attachments, replies, and recordings are unavailable in encrypted alpha mode.");
         return;
       }
       if (isJinxMuted || (!isCurrentUserAdmin && isProfileMuted(currentProfile))) {

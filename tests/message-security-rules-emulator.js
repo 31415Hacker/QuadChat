@@ -62,6 +62,25 @@ assert.equal((await fire("messages/group/messages/alpha-dual", "PATCH", { fields
 assert.equal((await fire("messages/group/messages/alpha-ok?updateMask.fieldPaths=text", "PATCH",
   { fields: { text: str("plaintext") } }, "alice")).status, 403,
   "legacy edits cannot add plaintext to an encrypted message");
+const editedEnvelope = structuredClone(encryptedFields.encrypted);
+editedEnvelope.mapValue.fields.iv = str("B".repeat(16));
+// Use the emulator's request-time transform, matching serverTimestamp().
+const editCommit = async (uid, encrypted, extra = {}) => fetch(`${fs}:commit`, {
+  method: "POST", headers: { Authorization: `Bearer ${token(uid)}`, "Content-Type": "application/json" },
+  body: JSON.stringify({ writes: [{
+    update: { name: "projects/quadchat-test/databases/(default)/documents/messages/group/messages/alpha-ok",
+      fields: { encrypted, edited: { booleanValue: true }, ...extra } },
+    updateMask: { fieldPaths: ["encrypted", "edited", ...Object.keys(extra)] },
+    updateTransforms: [{ fieldPath: "editedAt", setToServerValue: "REQUEST_TIME" }]
+  }] })
+});
+assert.equal((await editCommit("bob", editedEnvelope)).status, 403, "another member cannot edit encrypted messages");
+assert.equal((await editCommit("alice", stale.encrypted)).status, 403, "edits cannot use a stale channel key");
+assert.equal((await editCommit("alice", editedEnvelope, { text: str("plaintext") })).status, 403, "edits cannot add plaintext");
+assert.equal((await editCommit("alice", editedEnvelope)).ok, true, "author can edit ciphertext using the current key");
+const adminEnvelope = structuredClone(editedEnvelope);
+adminEnvelope.mapValue.fields.iv = str("C".repeat(16));
+assert.equal((await editCommit("reset_admin", adminEnvelope)).ok, true, "admin can edit another member's ciphertext");
 await fire("crypto-users/alice", "PATCH", { fields: { userId: str("alice"), keySlots: { mapValue: { fields: {} } } } });
 await fire("crypto-recipients/alice", "PATCH", { fields: { userId: str("alice") } });
 assert.equal((await fire("crypto-recipients/alice", "GET", undefined, "alice")).ok, true, "owner can read recipient registration");

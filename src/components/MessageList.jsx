@@ -266,7 +266,7 @@ const MessageItem = memo(function MessageItem({
               </button>
             ) : null}
             {(isMine || isCurrentUserAdmin) &&
-             typeof item.text === "string" &&
+             (typeof item.text === "string" || Boolean(item.encrypted)) &&
              !item.isFile &&
              item.type !== "game_session_card" ? (
               <button
