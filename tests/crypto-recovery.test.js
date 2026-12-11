@@ -79,6 +79,40 @@ test("Google recovery requires activation bound to the staged document version",
   wrappingKey.fill(0);
 });
 
+test("Google bootstrap survives a lost activation response only for the same activated key and version", async () => {
+  const wrappingKey = crypto.getRandomValues(new Uint8Array(32));
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  for (const mode of ["matching", "wrong-version", "wrong-key", "missing"]) {
+    let stage;
+    const ring = createRecoveryKeyring({
+      loadSlots: async () => null, loadChannelWrap: async () => null,
+      loadStagedGoogle: async () => {
+        if (mode === "missing") return null;
+        const slot = mode === "wrong-key"
+          ? await createGoogleSlot("alice", wrappingKey, salt, crypto.getRandomValues(new Uint8Array(32)))
+          : stage.slot;
+        return { userId: "alice", slot, updateTime: stage.updateTime,
+          activatedUpdateTime: mode === "wrong-version" ? "other" : stage.updateTime };
+      }
+    });
+    const attempt = ring.bootstrapGoogle("alice", wrappingKey, salt, {
+      sessionId: "bfb40273-2b78-4fb4-a80a-bb5199f531ed",
+      readStage: async () => null,
+      writeStage: async (_uid, slot) => { stage = { slot, updateTime: "one" }; return stage.updateTime; },
+      issueNonce: async () => "a".repeat(32),
+      activate: async () => { throw new Error("response lost"); }
+    });
+    if (mode === "matching") assert.equal(await attempt, true);
+    else {
+      await assert.rejects(attempt);
+      await assert.rejects(ring.getChannelKey("group", 1), /locked/);
+    }
+    ring.clear();
+  }
+  wrappingKey.fill(0);
+  salt.fill(0);
+});
+
 test("password bootstrap rejects unsupported recipient crypto before creating a stage", async () => {
   let wrote = false;
   const ring = createRecoveryKeyring({ loadSlots: async () => null, loadChannelWrap: async () => null,

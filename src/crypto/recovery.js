@@ -155,7 +155,26 @@ export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadChannelD
         if (current !== generation) throw new Error("Recovery cancelled.");
         const signature = await signSlotProof({ uid, sessionId, slotType: "google", action, nonce, requestDigest }, userKey);
         if (current !== generation) throw new Error("Recovery cancelled.");
-        await activate({ nonce, signature });
+        try {
+          await activate({ nonce, signature });
+        } catch (activationError) {
+          // A committed activation can lose its response. Accept it only if
+          // the server's activated version opens to this exact in-memory key.
+          if (!loadStagedGoogle) throw activationError;
+          const activated = await loadStagedGoogle(uid);
+          if (current !== generation || !activated || activated.userId !== uid ||
+              activated.updateTime !== stage.updateTime ||
+              activated.activatedUpdateTime !== stage.updateTime || !activated.slot) throw activationError;
+          const opened = await unlockGoogleSlot(uid, wrappingKey, activated.slot);
+          try {
+            if (current !== generation || !userKey) throw new Error("Recovery cancelled.");
+            let difference = 0;
+            for (let index = 0; index < opened.length; index++) difference |= opened[index] ^ userKey[index];
+            if (difference !== 0) throw activationError;
+          } finally {
+            opened.fill(0);
+          }
+        }
         if (current !== generation) throw new Error("Recovery cancelled.");
         return true;
       } catch (error) {
