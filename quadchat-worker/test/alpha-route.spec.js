@@ -114,8 +114,10 @@ describe("alpha key endpoint", () => {
         if (conflict && writes.some((write) => write.update?.name.endsWith(`/crypto-password-activations/${uid}`))) {
           return Response.json({ error: { status: "FAILED_PRECONDITION" } }, { status: 400 });
         }
-        if (writes.length > 1) { provisionWrites = writes; return Response.json({}); }
-        const write = writes[0];
+        const write = writes.find((item) => item.update?.name.endsWith(`/crypto-google-salts/${uid}`));
+        if (!write) { provisionWrites = writes; return Response.json({}); }
+        expect(writes.some((item) => item.verify?.endsWith(`/users/${uid}/loginSessions/${sessionId}`) &&
+          item.currentDocument?.updateTime === updateTime)).toBe(true);
         expect(write.currentDocument).toEqual({ exists: false });
         reservation = write.update.fields.salt.stringValue;
         return Response.json({});
