@@ -427,7 +427,8 @@ const MessageItem = memo(function MessageItem({
           </a>
         )
       ) : item.encrypted ? (
-        <EncryptedMessage key={`${channelId}:${item.id}:${item.encrypted.ciphertext}:${keyringGeneration}`} item={item} channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration} />
+        <EncryptedMessage key={JSON.stringify([channelId, item.id, item.userId, item.encrypted.keyVersion, item.encrypted.iv, item.encrypted.ciphertext, keyringGeneration])}
+          item={item} channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration} />
       ) : item.type === "game_session_card" ? (
         <GameSessionCard data={item} sessionUserId={sessionUserId} sessionUserName={activeName} onRsvp={(status, customText) => handleRsvp(item.id, status, customText)} onJoinGroupCall={joinGroupCall} />
       ) : item.type === "poll" ? (

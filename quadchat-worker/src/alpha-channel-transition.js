@@ -1,4 +1,5 @@
 import { sealAuthoritativeChannelKey } from "./alpha-channel-authority.js";
+import { sealChannelEscrow } from "./alpha-escrow.js";
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const GROUPS = new Set(["group", "updates", "suggestions"]);
@@ -10,7 +11,7 @@ function deny() { return new Error("Channel transition denied."); }
 // writes atomically. The caller must also verify session/proof snapshots in
 // that commit and provide a plan for distributing the new key before use.
 export async function transitionChannelAuthority({ uid, channelId, action, expectedVersion }, {
-  readDocument, documentName, commit, masterKey, additionalChecks
+  readDocument, documentName, commit, masterKey, escrowPublicKey, additionalChecks
 }) {
   let channelKey;
   try {
@@ -39,6 +40,7 @@ export async function transitionChannelAuthority({ uid, channelId, action, expec
     const nextVersion = expectedVersion + 1;
     channelKey = crypto.getRandomValues(new Uint8Array(32));
     const sealed = await sealAuthoritativeChannelKey(channelId, nextVersion, channelKey, masterKey);
+    const escrow = await sealChannelEscrow(channelId, nextVersion, channelKey, escrowPublicKey);
     await commit([...checks, {
       update: { name: documentName("crypto-channel-keys", channelId), fields: {
         channelId: str(channelId), currentVersion: { integerValue: String(nextVersion) }
@@ -47,7 +49,10 @@ export async function transitionChannelAuthority({ uid, channelId, action, expec
     }, {
       update: { name: documentName(`crypto-channel-keys/${channelId}/versions`, String(nextVersion)), fields: {
         channelId: str(channelId), keyVersion: { integerValue: String(nextVersion) },
-        iv: str(sealed.iv), ciphertext: str(sealed.ciphertext)
+        iv: str(sealed.iv), ciphertext: str(sealed.ciphertext),
+        escrow: { mapValue: { fields: {
+          algorithm: str(escrow.algorithm), keyId: str(escrow.keyId), ciphertext: str(escrow.ciphertext)
+        } } }
       } },
       currentDocument: { exists: false }
     }]);

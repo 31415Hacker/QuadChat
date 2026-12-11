@@ -85,7 +85,7 @@ import { completePendingMessage, mergeInitialMessages } from "./utils/optimistic
 import { createMessageQueue, MESSAGE_QUEUE_LIMIT, MESSAGE_QUEUE_WARNING } from "./utils/messageQueue.js";
 import { createRecoveryKeyring } from "./crypto/recovery.js";
 import { supportsSlotProof } from "./crypto/slot-proof.js";
-import { loadMemberChannelKey, loadStagedPasswordSlot, loadUserSlots, readPasswordStage, writePasswordStage } from "./crypto/firestore.js";
+import { loadChannelDelivery, loadMemberChannelKey, loadStagedPasswordSlot, loadUserSlots, readPasswordStage, writePasswordStage } from "./crypto/firestore.js";
 import { fromBase64 } from "./crypto/primitives.js";
 import { writeAlphaTextMessage } from "./crypto/alpha-message.js";
 import { signOutCurrentSession } from "./utils/accountSessions.js";
@@ -204,7 +204,26 @@ export default function App() {
     alphaKeyringRef.current = createRecoveryKeyring({
       loadSlots: (uid) => loadUserSlots(db, uid),
       loadStagedPassword: (uid) => loadStagedPasswordSlot(db, uid),
-      loadChannelWrap: (uid, channelId, version) => loadMemberChannelKey(db, uid, channelId, version)
+      loadChannelWrap: (uid, channelId, version) => loadMemberChannelKey(db, uid, channelId, version),
+      loadChannelDelivery: async (uid, channelId, version) => {
+        const read = () => loadChannelDelivery(db, uid, channelId, version);
+        const existing = await read();
+        if (existing) return existing;
+        const currentUser = auth.currentUser;
+        if (!currentUser || currentUser.uid !== uid) throw new Error("Channel key unavailable.");
+        try {
+          const response = await fetch(richPresenceApiUrl("/alpha/deliver-channel"), {
+            method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await currentUser.getIdToken()}` },
+            body: JSON.stringify({ channelId, keyVersion: version }), signal: AbortSignal.timeout(10000)
+          });
+          if (!response.ok) throw new Error("Channel key unavailable.");
+        } catch (error) {
+          const raced = await read();
+          if (raced) return raced;
+          throw error;
+        }
+        return read();
+      }
     });
   }
   const [sessionUserId, setSessionUserId] = useState(readSessionUserId);
@@ -2209,11 +2228,51 @@ export default function App() {
     }
   }
 
+  async function registerAlphaRecipient(sessionUser, slotType) {
+    if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION !== "true") return;
+    const uid = sessionUser.uid;
+    const publicKey = await alphaKeyringRef.current.getRecipientPublicKey(uid);
+    const recipientRef = doc(db, "crypto-recipients", uid);
+    const matches = async () => {
+      if (auth.currentUser?.uid !== uid) throw new Error("Recipient registration unavailable.");
+      const snapshot = await getDocFromServer(recipientRef);
+      if (!snapshot.exists()) return false;
+      const data = snapshot.data();
+      if (data.userId !== uid || data.publicKey?.kty !== publicKey.kty ||
+          data.publicKey?.crv !== publicKey.crv || data.publicKey?.x !== publicKey.x) {
+        throw new Error("Recipient registration unavailable.");
+      }
+      return true;
+    };
+    if (await matches()) return;
+    const sessionId = (await sessionUser.getIdTokenResult()).claims.sessionId;
+    if (typeof sessionId !== "string") throw new Error("Recipient registration unavailable.");
+    const post = async (path, body) => {
+      if (auth.currentUser?.uid !== uid) throw new Error("Recipient registration unavailable.");
+      const response = await fetch(richPresenceApiUrl(path), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await sessionUser.getIdToken()}` },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(10000)
+      });
+      if (!response.ok) throw new Error("Recipient registration unavailable.");
+      return response.json();
+    };
+    const proof = await alphaKeyringRef.current.prepareRecipientRegistration(uid, {
+      sessionId, slotType, issueNonce: async (body) => (await post("/alpha/proof-nonce", body)).nonce
+    });
+    try {
+      await post("/alpha/register-recipient", proof);
+    } catch (error) {
+      if (!await matches()) throw error;
+    }
+  }
+
   async function recoverAlphaPassword(sessionUser, passwordValue) {
     if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true") return;
     try {
-      await alphaKeyringRef.current.unlockPassword(sessionUser.uid, passwordValue);
+      if (!await alphaKeyringRef.current.unlockPassword(sessionUser.uid, passwordValue)) return;
       setAlphaKeyringGeneration((value) => value + 1);
+      await registerAlphaRecipient(sessionUser, "password");
     } catch (error) {
       setError(error?.code === "alpha-crypto-unsupported"
         ? "Signed in, but this browser does not support encrypted-key recovery."
@@ -2235,13 +2294,30 @@ export default function App() {
       if (!response.ok) throw new Error("Password setup unavailable.");
       return response.json();
     };
-    const proof = await alphaKeyringRef.current.preparePasswordSlot(user.uid, passwordValue, {
+    const adapters = {
       sessionId,
       readStage: (uid) => readPasswordStage(db, uid),
-      writeStage: (uid, slot) => writePasswordStage(db, uid, slot),
-      issueNonce: async (body) => (await post("/alpha/proof-nonce", body)).nonce
-    });
-    await post("/alpha/activate-password", proof);
+      writeStage: (uid, slot, options) => writePasswordStage(db, uid, slot, options),
+      issueNonce: async (body) => (await post("/alpha/proof-nonce", body)).nonce,
+      activate: (proof) => post("/alpha/activate-password", proof)
+    };
+    const existingSlots = await loadUserSlots(db, user.uid);
+    if (!existingSlots) {
+      await alphaKeyringRef.current.bootstrapPassword(user.uid, passwordValue, adapters);
+      setAlphaKeyringGeneration((value) => value + 1);
+      await registerAlphaRecipient(user, "password");
+    } else {
+      const proof = await alphaKeyringRef.current.preparePasswordSlot(user.uid, passwordValue, adapters);
+      await adapters.activate(proof);
+      await registerAlphaRecipient(user, "password");
+    }
+  }
+
+  async function unlockAlphaPassword(passwordValue) {
+    if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true" || !user || !passwordValue) throw new Error("Password recovery unavailable.");
+    if (!await alphaKeyringRef.current.unlockPassword(user.uid, passwordValue)) throw new Error("Password recovery unavailable.");
+    setAlphaKeyringGeneration((value) => value + 1);
+    await registerAlphaRecipient(user, "password");
   }
 
   async function recoverAlphaGoogle(sessionUser, freshCredential) {
@@ -2267,6 +2343,7 @@ export default function App() {
       wrappingKey = fromBase64(result.wrappingKey);
       await alphaKeyringRef.current.unlockGoogle(sessionUser.uid, wrappingKey);
       setAlphaKeyringGeneration((value) => value + 1);
+      await registerAlphaRecipient(sessionUser, "google");
     } catch (error) {
       setError(error?.code === "alpha-crypto-unsupported"
         ? "Signed in, but this browser does not support encrypted-key recovery."
@@ -4163,7 +4240,33 @@ export default function App() {
       try {
         await writeAlphaTextMessage({ channelId: activeChannel, messageId: ref.id, userId: sessionUserId, text }, {
           readCurrentVersion: async (channel) => {
-            const snapshot = await getDocFromServer(doc(db, "crypto-channel-keys", channel));
+            const channelRef = doc(db, "crypto-channel-keys", channel);
+            let snapshot = await getDocFromServer(channelRef);
+            if (!snapshot.exists()) {
+              const currentUser = auth.currentUser;
+              if (!currentUser || currentUser.uid !== sessionUserId) throw new Error("Encrypted channel key unavailable.");
+              const sessionId = (await currentUser.getIdTokenResult()).claims.sessionId;
+              const slotType = await loadStagedPasswordSlot(db, currentUser.uid) ? "password" : "google";
+              const post = async (path, body) => {
+                if (auth.currentUser?.uid !== currentUser.uid) throw new Error("Encrypted channel key unavailable.");
+                const response = await fetch(richPresenceApiUrl(path), {
+                  method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await currentUser.getIdToken()}` },
+                  body: JSON.stringify(body), signal: AbortSignal.timeout(10000)
+                });
+                if (!response.ok) throw new Error("Encrypted channel key unavailable.");
+                return response.json();
+              };
+              try {
+                const proof = await alphaKeyringRef.current.prepareChannelCreation(currentUser.uid, channel, {
+                  sessionId, slotType, issueNonce: async (body) => (await post("/alpha/proof-nonce", body)).nonce
+                });
+                await post("/alpha/create-channel", proof);
+              } catch (error) {
+                snapshot = await getDocFromServer(channelRef);
+                if (!snapshot.exists()) throw error;
+              }
+              if (!snapshot.exists()) snapshot = await getDocFromServer(channelRef);
+            }
             if (!snapshot.exists() || snapshot.data().channelId !== channel) throw new Error("Encrypted channel key unavailable.");
             return snapshot.data().currentVersion;
           },
@@ -4172,7 +4275,9 @@ export default function App() {
         });
         setMessage("");
       } catch {
-        setError("Encrypted message could not be sent. Your message was not sent as plaintext.");
+        setError(import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY === "true"
+          ? "Encrypted message could not be sent. Set up or unlock encrypted keys in Settings → Security, then try again. A group channel may need an admin to initialize it. Your message was not sent as plaintext."
+          : "Encrypted messaging is not fully configured. Your message was not sent as plaintext.");
       } finally {
         setIsSending(false);
       }
@@ -5001,6 +5106,7 @@ export default function App() {
         <SettingsPage
           onClose={() => setIsSettingsOpen(false)}
           onProvisionAlphaPassword={import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY === "true" ? provisionAlphaPassword : null}
+          onUnlockAlphaPassword={import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY === "true" ? unlockAlphaPassword : null}
           onSessionSignOut={handleSessionSignOut}
           settingsTab={settingsTab}
           setSettingsTab={setSettingsTab}

@@ -17,15 +17,15 @@ export async function readPasswordStage(db, userId) {
   const f = stage.fields;
   const p = f?.proofPublicKey?.mapValue?.fields;
   if (!stage.updateTime || f?.userId?.stringValue !== userId) throw new Error("Password setup unavailable.");
-  return { updateTime: stage.updateTime, slot: {
+  return { updateTime: stage.updateTime, bootstrap: f.bootstrap?.booleanValue === true, slot: {
     kdf: f.kdf?.stringValue, iterations: Number(f.iterations?.integerValue), salt: f.salt?.stringValue,
     iv: f.iv?.stringValue, wrappedKey: f.wrappedKey?.stringValue,
     proofPublicKey: { kty: p?.kty?.stringValue, crv: p?.crv?.stringValue, x: p?.x?.stringValue }
   } };
 }
 
-export async function writePasswordStage(db, userId, slot) {
-  await setDoc(doc(db, "crypto-password-staging", userId), { userId, ...slot });
+export async function writePasswordStage(db, userId, slot, { bootstrap = false } = {}) {
+  await setDoc(doc(db, "crypto-password-staging", userId), { userId, ...slot, ...(bootstrap ? { bootstrap: true } : {}) });
   const stage = await readPasswordStage(db, userId);
   if (!stage) throw new Error("Password setup unavailable.");
   return stage.updateTime;
@@ -85,6 +85,19 @@ export async function loadMemberChannelKey(db, userId, channelId, keyVersion) {
   if (data.userId !== userId || data.channelId !== channelId || data.keyVersion !== keyVersion ||
       typeof data.iv !== "string" || typeof data.wrappedKey !== "string") {
     throw new Error("Invalid channel key record.");
+  }
+  return data;
+}
+
+export async function loadChannelDelivery(db, userId, channelId, keyVersion) {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(userId) || !/^[A-Za-z0-9_-]{1,128}$/.test(channelId) ||
+      !Number.isSafeInteger(keyVersion) || keyVersion < 1) throw new Error("Invalid channel key request.");
+  const snapshot = await getDocFromServer(doc(db, "crypto-deliveries", userId, "channels", `${channelId}__${keyVersion}`));
+  if (!snapshot.exists()) return null;
+  const data = snapshot.data();
+  if (data.userId !== userId || data.channelId !== channelId || data.keyVersion !== keyVersion ||
+      typeof data.ephemeral !== "string" || typeof data.iv !== "string" || typeof data.ciphertext !== "string") {
+    throw new Error("Invalid channel delivery.");
   }
   return data;
 }

@@ -26,6 +26,17 @@ export async function sealAuthoritativeChannelKey(channelId, keyVersion, channel
   return { channelId, keyVersion, iv: btoa(String.fromCharCode(...iv)), ciphertext: btoa(String.fromCharCode(...new Uint8Array(ciphertext))) };
 }
 
+export async function openAuthoritativeChannelKey(channelId, keyVersion, record, masterKey) {
+  if (!ID.test(channelId) || !Number.isSafeInteger(keyVersion) || keyVersion < 1 ||
+      record?.channelId !== channelId || record?.keyVersion !== keyVersion) throw deny();
+  const raw = new Uint8Array(await crypto.subtle.decrypt({
+    name: "AES-GCM", iv: decode(record.iv, 12),
+    additionalData: context("quadchat-channel-authority-v1", channelId, keyVersion)
+  }, await aes(masterKey), decode(record.ciphertext, 48)));
+  if (raw.length !== 32) { raw.fill(0); throw deny(); }
+  return raw;
+}
+
 // readDocument is a trusted Firestore server read returning REST documents.
 // Returned verify writes must be committed atomically with the member wrap.
 export async function verifyAuthoritativeGrant(uid, wrap, userKey, masterKey, { readDocument, documentName }) {

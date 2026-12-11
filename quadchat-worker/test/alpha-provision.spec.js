@@ -50,6 +50,10 @@ describe("isolated create-only alpha slot provisioning", () => {
       verify: "projects/p/databases/(default)/documents/crypto-google-salts/alice",
       currentDocument: { updateTime: "2026-01-01T00:00:00Z" }
     });
+    const writes = valid.commit.mock.calls[0][0];
+    expect(writes[0].currentDocument).toEqual({ exists: false });
+    expect(writes.at(-1).update.name).toBe("projects/p/databases/(default)/documents/crypto-identity-claims/alice");
+    expect(writes.at(-1).currentDocument).toEqual({ exists: false });
   });
 
   it("does not write for denied identity, limits, invalid data, or upstream errors", async () => {

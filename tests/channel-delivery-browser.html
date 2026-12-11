@@ -1,0 +1,23 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Channel delivery capability</title></head>
+<body><p id="result">PENDING</p>
+<script type="module">
+import { deriveChannelRecipient } from "/src/crypto/channel-recipient.js";
+import { sealChannelDelivery, openChannelDelivery } from "/src/crypto/channel-delivery.js";
+try {
+  const secret = crypto.getRandomValues(new Uint8Array(32));
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  const recipient = await deriveChannelRecipient("fixture", secret);
+  const delivery = await sealChannelDelivery({ userId: "fixture", channelId: "group", keyVersion: 1,
+    recipientPublicKey: recipient.publicKey, channelKey: key });
+  const recovered = await openChannelDelivery(delivery, recipient.privateKey);
+  if (!recovered.every((value, index) => value === key[index])) throw new Error();
+  let rejected = false;
+  try { await openChannelDelivery({ ...delivery, keyVersion: 2 }, recipient.privateKey); } catch { rejected = true; }
+  if (!rejected || recipient.privateKey.extractable) throw new Error();
+  secret.fill(0); key.fill(0); recovered.fill(0);
+  document.querySelector("#result").textContent = "PASS";
+} catch {
+  document.querySelector("#result").textContent = "FAIL";
+}
+</script></body></html>

@@ -1,10 +1,13 @@
 import { importAesKey } from "./primitives.js";
 import { createPasswordSlot, unlockGoogleSlot, unlockPasswordSlot, unwrapMemberChannelKey } from "./slots.js";
 import { signSlotProof, supportsSlotProof } from "./slot-proof.js";
+import { deriveChannelRecipient, recipientRegistrationDigest, supportsChannelRecipient } from "./channel-recipient.js";
+import { openChannelDelivery } from "./channel-delivery.js";
 
 // Keyring is memory-only. Call clear() on sign-out or session replacement.
 // Storage/network adapters must perform server-authorized reads.
-export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadStagedPassword, checkProofSupport = supportsSlotProof }) {
+export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadChannelDelivery, loadStagedPassword,
+  checkProofSupport = supportsSlotProof, checkRecipientSupport = supportsChannelRecipient }) {
   let identity = null;
   let userKey = null;
   let generation = 0;
@@ -41,6 +44,98 @@ export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadStagedPa
 
   return {
     clear,
+    async getRecipientPublicKey(uid) {
+      if (!userKey || identity !== uid) throw new Error("Keyring is locked.");
+      const current = generation;
+      const recipient = await deriveChannelRecipient(uid, userKey);
+      if (current !== generation) throw new Error("Recovery cancelled.");
+      return recipient.publicKey;
+    },
+    async prepareRecipientRegistration(uid, { sessionId, slotType, issueNonce }) {
+      if (!userKey || identity !== uid || !["password", "google"].includes(slotType) ||
+          typeof issueNonce !== "function") throw new Error("Keyring is locked.");
+      const current = generation;
+      const recipient = await deriveChannelRecipient(uid, userKey);
+      if (current !== generation) throw new Error("Recovery cancelled.");
+      const requestDigest = await recipientRegistrationDigest(uid, recipient.publicKey);
+      if (current !== generation) throw new Error("Recovery cancelled.");
+      const action = "register-recipient";
+      const nonce = await issueNonce({ action, slotType, requestDigest });
+      if (current !== generation) throw new Error("Recovery cancelled.");
+      const signature = await signSlotProof({ uid, sessionId, slotType, action, requestDigest, nonce }, userKey);
+      if (current !== generation) throw new Error("Recovery cancelled.");
+      return { publicKey: recipient.publicKey, slotType, nonce, signature };
+    },
+    async prepareChannelCreation(uid, channelId, { sessionId, slotType, issueNonce }) {
+      if (!userKey || identity !== uid || typeof channelId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(channelId) ||
+          !["password", "google"].includes(slotType) || typeof issueNonce !== "function") throw new Error("Channel creation unavailable.");
+      const current = generation;
+      const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(
+        JSON.stringify(["quadchat-channel-create-v1", uid, channelId])
+      )));
+      const requestDigest = Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+      const action = "create-channel";
+      const nonce = await issueNonce({ action, slotType, requestDigest });
+      if (current !== generation) throw new Error("Recovery cancelled.");
+      const signature = await signSlotProof({ uid, sessionId, slotType, action, requestDigest, nonce }, userKey);
+      if (current !== generation) throw new Error("Recovery cancelled.");
+      return { channelId, slotType, nonce, signature };
+    },
+    // Bootstrap stays in the keyring: adapters receive only the wrapped slot
+    // and activation proof, never the password or raw user key.
+    async bootstrapPassword(uid, password, adapters) {
+      if (!uid || typeof password !== "string" || !password ||
+          typeof adapters?.readStage !== "function" || typeof adapters?.activate !== "function") {
+        throw new Error("Password setup unavailable.");
+      }
+      clear();
+      const current = generation;
+      let raw;
+      try {
+        if (await loadSlots(uid)) throw new Error("Password setup unavailable.");
+        if (current !== generation || !await checkProofSupport() || !await checkRecipientSupport()) throw new Error("Password setup unavailable.");
+        const existing = await adapters.readStage(uid);
+        if (current !== generation) throw new Error("Recovery cancelled.");
+        if (existing && existing.bootstrap !== true) throw new Error("Password setup unavailable.");
+        raw = existing ? await unlockPasswordSlot(uid, password, existing.slot) : crypto.getRandomValues(new Uint8Array(32));
+        if (current !== generation) throw new Error("Recovery cancelled.");
+        userKey = raw;
+        raw = null;
+        identity = uid;
+        const proof = await this.preparePasswordSlot(uid, password, {
+          ...adapters,
+          writeStage: (owner, slot) => adapters.writeStage(owner, slot, { bootstrap: true })
+        });
+        try {
+          await adapters.activate(proof);
+        } catch (activationError) {
+          // A successful create-only activation can lose its response. Only
+          // accept that outcome after a fresh owner-scoped read proves the
+          // activated version is still the locally verified password slot.
+          if (!loadStagedPassword) throw activationError;
+          const activated = await loadStagedPassword(uid);
+          if (current !== generation || !activated || activated.userId !== uid ||
+              !activated.updateTime || activated.updateTime !== activated.activatedUpdateTime || !activated.slot) {
+            throw activationError;
+          }
+          const opened = await unlockPasswordSlot(uid, password, activated.slot);
+          try {
+            if (current !== generation || !userKey) throw new Error("Recovery cancelled.");
+            let diff = 0;
+            for (let i = 0; i < opened.length; i++) diff |= opened[i] ^ userKey[i];
+            if (diff !== 0) throw activationError;
+          } finally {
+            opened.fill(0);
+          }
+        }
+        if (current !== generation) throw new Error("Recovery cancelled.");
+        return true;
+      } catch (error) {
+        raw?.fill(0);
+        if (current === generation) clear();
+        throw error;
+      }
+    },
     async preparePasswordSlot(uid, password, { sessionId, writeStage, readStage, issueNonce }) {
       if (!userKey || identity !== uid) throw new Error("Keyring is locked.");
       const current = generation;
@@ -100,17 +195,26 @@ export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadStagedPa
       const uid = identity;
       const wrap = await loadChannelWrap(uid, channelId, keyVersion);
       if (current !== generation) throw new Error("Recovery cancelled.");
-      if (!wrap || wrap.userId !== uid || wrap.channelId !== channelId || wrap.keyVersion !== keyVersion) {
-        throw new Error("Channel key unavailable.");
-      }
-      const raw = await unwrapMemberChannelKey(wrap, userKey);
+      let raw;
       try {
+        if (wrap) {
+          if (wrap.userId !== uid || wrap.channelId !== channelId || wrap.keyVersion !== keyVersion) throw new Error("Channel key unavailable.");
+          raw = await unwrapMemberChannelKey(wrap, userKey);
+        } else {
+          if (!loadChannelDelivery) throw new Error("Channel key unavailable.");
+          const delivery = await loadChannelDelivery(uid, channelId, keyVersion);
+          if (current !== generation || !delivery || delivery.userId !== uid ||
+              delivery.channelId !== channelId || delivery.keyVersion !== keyVersion) throw new Error("Channel key unavailable.");
+          const recipient = await deriveChannelRecipient(uid, userKey);
+          if (current !== generation) throw new Error("Recovery cancelled.");
+          raw = await openChannelDelivery(delivery, recipient.privateKey);
+        }
         if (current !== generation) throw new Error("Recovery cancelled.");
         const key = await importAesKey(raw);
         if (current !== generation) throw new Error("Recovery cancelled.");
         return key;
       } finally {
-        raw.fill(0);
+        raw?.fill(0);
       }
     }
   };

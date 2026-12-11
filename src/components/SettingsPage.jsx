@@ -142,6 +142,7 @@ export default function SettingsPage({
   isCurrentUserAdmin,
   user,
   onProvisionAlphaPassword,
+  onUnlockAlphaPassword,
   onSessionSignOut,
   activeName,
   settingsName,
@@ -501,7 +502,7 @@ export default function SettingsPage({
                   <section className="settings-section-box">
                     <div>
                       <h3>Alpha encrypted-key recovery</h3>
-                      <p>Set a recovery password after unlocking your encrypted keys.</p>
+                      <p>Set a recovery password, or enter it to unlock existing encrypted keys. Keep it safe; it can differ from your sign-in password.</p>
                     </div>
                     <label>
                       Recovery password
@@ -517,12 +518,28 @@ export default function SettingsPage({
                           setAlphaPasswordMessage("Recovery password activated.");
                           setAlphaPassword("");
                         } catch {
-                          setAlphaPasswordMessage("Could not activate recovery. Unlock your keys and try again.");
+                          setAlphaPasswordMessage("Could not activate recovery. If you already have keys, unlock them first.");
                         } finally {
                           setAlphaPasswordBusy(false);
                         }
                       }}>
                       {alphaPasswordBusy ? "Activating…" : "Activate recovery"}
+                    </button>
+                    <button type="button" className="symbol-action" disabled={alphaPasswordBusy || !alphaPassword || !onUnlockAlphaPassword}
+                      onClick={async () => {
+                        setAlphaPasswordBusy(true);
+                        setAlphaPasswordMessage("");
+                        try {
+                          await onUnlockAlphaPassword(alphaPassword);
+                          setAlphaPasswordMessage("Encrypted keys unlocked.");
+                          setAlphaPassword("");
+                        } catch {
+                          setAlphaPasswordMessage("Could not unlock encrypted keys with that password.");
+                        } finally {
+                          setAlphaPasswordBusy(false);
+                        }
+                      }}>
+                      Unlock keys
                     </button>
                     {alphaPasswordMessage ? <p role="status">{alphaPasswordMessage}</p> : null}
                   </section>

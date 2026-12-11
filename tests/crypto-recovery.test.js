@@ -3,8 +3,135 @@ import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import { createPasswordSlot, createGoogleSlot, wrapMemberChannelKey } from "../src/crypto/slots.js";
 import { createRecoveryKeyring } from "../src/crypto/recovery.js";
+import { deriveChannelRecipient } from "../src/crypto/channel-recipient.js";
+import { sealChannelDelivery } from "../src/crypto/channel-delivery.js";
 
 globalThis.crypto ??= webcrypto;
+
+test("password bootstrap rejects unsupported recipient crypto before creating a stage", async () => {
+  let wrote = false;
+  const ring = createRecoveryKeyring({ loadSlots: async () => null, loadChannelWrap: async () => null,
+    checkProofSupport: async () => true, checkRecipientSupport: async () => false });
+  await assert.rejects(ring.bootstrapPassword("alice", "fixture", {
+    readStage: async () => null, writeStage: async () => { wrote = true; }, activate: async () => {}
+  }), /unavailable/);
+  assert.equal(wrote, false);
+  await assert.rejects(ring.getChannelKey("group", 1), /locked/);
+});
+
+test("recovered keyring opens a recipient-encrypted channel delivery", async () => {
+  const userKey = crypto.getRandomValues(new Uint8Array(32));
+  const channelKey = crypto.getRandomValues(new Uint8Array(32));
+  const slot = await createPasswordSlot("alice", "fixture", userKey);
+  const recipient = await deriveChannelRecipient("alice", userKey);
+  const delivery = await sealChannelDelivery({ userId: "alice", channelId: "group", keyVersion: 2,
+    recipientPublicKey: recipient.publicKey, channelKey });
+  const ring = createRecoveryKeyring({ loadSlots: async () => ({ password: slot }), loadChannelWrap: async () => null,
+    loadChannelDelivery: async () => delivery });
+  await ring.unlockPassword("alice", "fixture");
+  const recovered = await ring.getChannelKey("group", 2);
+  const iv = new Uint8Array(12);
+  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, recovered, new Uint8Array([1, 2, 3]));
+  const expected = await crypto.subtle.importKey("raw", channelKey, "AES-GCM", false, ["decrypt"]);
+  assert.deepEqual(new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, expected, encrypted)), new Uint8Array([1, 2, 3]));
+  await assert.rejects(ring.getChannelKey("updates", 2));
+  ring.clear();
+  userKey.fill(0);
+  channelKey.fill(0);
+});
+
+test("password-only bootstrap recovers from its activated slot in a fresh keyring", async () => {
+  let stage;
+  let activation;
+  const storage = {
+    loadSlots: async () => null,
+    loadChannelWrap: async () => null,
+    loadStagedPassword: async (uid) => stage && activation && ({
+      userId: uid, slot: stage.slot, updateTime: stage.updateTime, activatedUpdateTime: activation
+    })
+  };
+  const adapters = {
+    sessionId: "bfb40273-2b78-4fb4-a80a-bb5199f531ed",
+    readStage: async () => stage,
+    writeStage: async (_uid, slot, options) => {
+      assert.equal(options.bootstrap, true);
+      stage = { slot: JSON.parse(JSON.stringify(slot)), bootstrap: true, updateTime: "2026-01-01T00:00:00Z" };
+      return stage.updateTime;
+    },
+    issueNonce: async () => "a".repeat(32),
+    activate: async () => { activation = stage.updateTime; }
+  };
+  const initial = createRecoveryKeyring(storage);
+  assert.equal(await initial.bootstrapPassword("alice", "test password", adapters), true);
+  initial.clear();
+  const fresh = createRecoveryKeyring(storage);
+  await assert.rejects(fresh.unlockPassword("alice", "wrong password"));
+  assert.equal(await fresh.unlockPassword("alice", "test password"), true);
+  fresh.clear();
+  activation = "stale";
+  await assert.rejects(fresh.unlockPassword("alice", "test password"), /unavailable/);
+});
+
+test("password bootstrap accepts a lost activation response only for the verified staged version", async () => {
+  let stage;
+  let activatedVersion;
+  const ring = createRecoveryKeyring({
+    loadSlots: async () => null,
+    loadChannelWrap: async () => null,
+    loadStagedPassword: async (uid) => stage && ({
+      userId: uid, slot: stage.slot, updateTime: stage.updateTime, activatedUpdateTime: activatedVersion
+    })
+  });
+  const adapters = {
+    sessionId: "bfb40273-2b78-4fb4-a80a-bb5199f531ed",
+    readStage: async () => stage,
+    writeStage: async (_uid, slot, options) => {
+      assert.equal(options.bootstrap, true);
+      stage = { slot, bootstrap: true, updateTime: "2026-01-01T00:00:00Z" };
+      return stage.updateTime;
+    },
+    issueNonce: async () => "a".repeat(32),
+    activate: async () => { throw new Error("response lost"); }
+  };
+  activatedVersion = "different";
+  await assert.rejects(ring.bootstrapPassword("alice", "password", adapters), /response lost/);
+  await assert.rejects(ring.getChannelKey("group", 1), /locked/);
+  activatedVersion = stage.updateTime;
+  assert.equal(await ring.bootstrapPassword("alice", "password", adapters), true);
+  ring.clear();
+});
+
+test("password bootstrap retries a staged slot without sending secrets to adapters", async () => {
+  let stage = null;
+  let writes = 0;
+  let activations = 0;
+  const password = "bootstrap fixture password";
+  const ring = createRecoveryKeyring({ loadSlots: async () => null, loadChannelWrap: async () => null });
+  const adapters = {
+    sessionId: "bfb40273-2b78-4fb4-a80a-bb5199f531ed",
+    readStage: async () => stage,
+    writeStage: async (uid, slot, options) => {
+      assert.equal(uid, "alice");
+      assert.equal(options.bootstrap, true);
+      assert.equal(JSON.stringify(slot).includes(password), false);
+      assert.equal(writes++, 0);
+      stage = { slot, bootstrap: true, updateTime: "2026-01-01T00:00:00Z" };
+      return stage.updateTime;
+    },
+    issueNonce: async () => "a".repeat(32),
+    activate: async (proof) => {
+      assert.deepEqual(Object.keys(proof).sort(), ["nonce", "signature"]);
+      if (activations++ === 0) throw new Error("response lost");
+    }
+  };
+  await assert.rejects(ring.bootstrapPassword("alice", password, adapters), /response lost/);
+  await assert.rejects(ring.getChannelKey("group", 1), /locked/);
+  await assert.rejects(ring.bootstrapPassword("alice", "wrong password", adapters));
+  assert.equal(await ring.bootstrapPassword("alice", password, adapters), true);
+  assert.equal(writes, 1);
+  assert.equal(activations, 2);
+  ring.clear();
+});
 
 test("fresh in-memory keyring recovers password and Google slots from server records", async () => {
   const user = crypto.getRandomValues(new Uint8Array(32));

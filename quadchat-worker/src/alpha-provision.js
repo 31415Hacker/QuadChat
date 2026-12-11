@@ -1,3 +1,5 @@
+import { initialIdentityClaim } from "./alpha-identity-claim.js";
+
 // Isolated validation and create-only write preparation. This module is not
 // exposed as a route until channel-key authority and escrow are integrated.
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -87,6 +89,9 @@ export async function provisionInitialUserSlots({ uid, slots, channelWraps = [] 
         currentDocument: { exists: false }
       });
     }
+    // The crypto-users update above already has exists:false; Firestore does
+    // not accept an additional verify write for that same document.
+    if (slots.google) writes.push(initialIdentityClaim(uid, "google", documentName)[1]);
     await commit(writes);
     return { ok: true };
   } catch {

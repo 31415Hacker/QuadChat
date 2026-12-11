@@ -1,6 +1,7 @@
 // Run via firebase emulators:exec --project quadchat-test --only firestore,database
 // "node tests/message-security-rules-emulator.js"
 import assert from "node:assert/strict";
+import { initialIdentityClaim } from "../quadchat-worker/src/alpha-identity-claim.js";
 
 const sid = "bfb40273-2b78-4fb4-a80a-bb5199f531ed";
 const fs = "http://127.0.0.1:18080/v1/projects/quadchat-test/databases/(default)/documents";
@@ -47,7 +48,19 @@ assert.equal((await fire("messages/group/messages/alpha-stale", "PATCH", { field
   "stale encrypted version is denied");
 assert.equal((await fire("messages/group/messages/alpha-dual", "PATCH", { fields: { ...encryptedFields, text: str("plaintext") } }, "alice")).status, 403,
   "encrypted payload cannot include plaintext");
+assert.equal((await fire("messages/group/messages/alpha-ok?updateMask.fieldPaths=text", "PATCH",
+  { fields: { text: str("plaintext") } }, "alice")).status, 403,
+  "legacy edits cannot add plaintext to an encrypted message");
 await fire("crypto-users/alice", "PATCH", { fields: { userId: str("alice"), keySlots: { mapValue: { fields: {} } } } });
+await fire("crypto-recipients/alice", "PATCH", { fields: { userId: str("alice") } });
+assert.equal((await fire("crypto-recipients/alice", "GET", undefined, "alice")).ok, true, "owner can read recipient registration");
+assert.equal((await fire("crypto-recipients/alice", "GET", undefined, "bob")).status, 403, "other users cannot read recipient registration");
+assert.equal((await fire("crypto-recipients/alice", "PATCH", { fields: { userId: str("alice") } }, "alice")).status, 403,
+  "client cannot replace recipient registration");
+await fire("crypto-deliveries/alice/channels/dm_alice_bob__2", "PATCH", { fields: { userId: str("alice"), channelId: str(channel) } });
+assert.equal((await fire("crypto-deliveries/alice/channels/dm_alice_bob__2", "GET", undefined, "alice")).ok, true, "member can read own delivery");
+assert.equal((await fire("crypto-deliveries/alice/channels/dm_alice_bob__2", "GET", undefined, "bob")).status, 403, "other users cannot read a delivery");
+assert.equal((await fire("crypto-deliveries/alice/channels/dm_alice_bob__2", "PATCH", { fields: {} }, "alice")).status, 403, "clients cannot write deliveries");
 await fire("crypto-users/alice/channel-keys/dm_alice_bob__2", "PATCH", { fields: { userId: str("alice"), channelId: str(channel) } });
 assert.equal((await fire("crypto-users/alice", "GET", undefined, "alice")).ok, true, "owner can read their slot record");
 assert.equal((await fire("crypto-users/alice", "GET", undefined, "bob")).status, 403, "another member cannot read slots");
@@ -55,6 +68,11 @@ assert.equal((await fire("crypto-users/alice", "PATCH", { fields: { userId: str(
 const stage = { fields: { userId: str("alice"), kdf: str("PBKDF2-SHA256"), iterations: { integerValue: "310000" },
   salt: str("A".repeat(22) + "=="), iv: str("A".repeat(16)), wrappedKey: str("A".repeat(64)),
   proofPublicKey: { mapValue: { fields: { kty: str("OKP"), crv: str("Ed25519"), x: str("A".repeat(43)) } } } } };
+const bootstrapStage = { fields: { ...stage.fields, userId: str("bob"), bootstrap: { booleanValue: true } } };
+assert.equal((await fire("crypto-password-staging/bob", "PATCH", bootstrapStage, "bob")).ok, true,
+  "owner can create an immutable bootstrap stage");
+assert.equal((await fire("crypto-password-staging/bob", "PATCH", { fields: { ...bootstrapStage.fields, bootstrap: { booleanValue: false } } }, "bob")).status, 403,
+  "bootstrap marker cannot be changed after creation");
 assert.equal((await fire("crypto-password-staging/alice", "PATCH", stage, "bob")).status, 403, "other users cannot stage slots");
 assert.equal((await fire("crypto-password-staging/alice", "PATCH", stage, "alice")).ok, true, "owner can create staged slot");
 assert.equal((await fire("crypto-password-staging/alice", "PATCH", stage, "alice")).status, 403, "staged slots are immutable");
@@ -73,6 +91,23 @@ const commit = async (writes) => fetch(`${fs}:commit`, {
   method: "POST", headers: { Authorization: "Bearer owner", "Content-Type": "application/json" },
   body: JSON.stringify({ writes })
 });
+const documentName = (collection, uid) => `projects/quadchat-test/databases/(default)/documents/${collection}/${uid}`;
+const claims = await Promise.all([
+  commit(initialIdentityClaim("claim-test", "password", documentName)),
+  commit(initialIdentityClaim("claim-test", "google", documentName))
+]);
+assert.equal(claims.filter((response) => response.ok).length, 1, "only one competing initial identity claim commits");
+await fire("crypto-users/existing-user", "PATCH", { fields: { userId: str("existing-user") } });
+assert.equal((await commit(initialIdentityClaim("existing-user", "password", documentName))).ok, false,
+  "an existing slot record blocks an initial identity claim");
+const googleIdentity = "google-identity-test";
+assert.equal((await commit([
+  { update: { name: documentName("crypto-users", googleIdentity), fields: { userId: str(googleIdentity) } },
+    currentDocument: { exists: false } },
+  initialIdentityClaim(googleIdentity, "google", documentName)[1]
+])).ok, true, "Google slot and identity claim commit together");
+assert.equal((await commit(initialIdentityClaim(googleIdentity, "password", documentName))).ok, false,
+  "password bootstrap cannot claim an existing Google identity");
 assert.equal((await commit(activationWrites)).ok, true, "activation commits with matching staged version");
 const activationSnapshot = await (await fire("crypto-password-activations/alice", "GET", undefined, "alice")).json();
 assert.equal(activationSnapshot.fields.stagedUpdateTime.timestampValue, stagedSnapshot.updateTime);
@@ -86,6 +121,7 @@ assert.equal(conflict.ok, false, "a changed staged version rejects the atomic ac
 assert.equal((await fire("crypto-users/alice/channel-keys/dm_alice_bob__2", "GET", undefined, "alice")).ok, true, "participant can read their wrap");
 assert.equal((await fire("crypto-users/alice/channel-keys/dm_alice_bob__2", "GET", undefined, "bob")).status, 403, "another member cannot read a wrap");
 await fire(`dms/${channel}`, "PATCH", { fields: { participants: { arrayValue: { values: [str("bob")] } } } });
+assert.equal((await fire("crypto-deliveries/alice/channels/dm_alice_bob__2", "GET", undefined, "alice")).status, 403, "removed member cannot read delivery");
 assert.equal((await fire("crypto-users/alice/channel-keys/dm_alice_bob__2", "GET", undefined, "alice")).status, 403, "removed participant cannot read a wrap");
 await fire(`dms/${channel}`, "PATCH", { fields: { participants: { arrayValue: { values: [str("alice"), str("bob")] } } } });
 for (const field of ["reactions", "rsvps", "pollVotes", "pollCustomVotes"]) {

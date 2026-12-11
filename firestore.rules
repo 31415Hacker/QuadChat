@@ -165,9 +165,10 @@ service cloud.firestore {
     match /crypto-password-staging/{userId} {
       allow read: if signedIn() && request.auth.uid == userId;
       allow create: if signedIn() && request.auth.uid == userId
-        && request.resource.data.keys().hasOnly(['userId', 'kdf', 'iterations', 'salt', 'iv', 'wrappedKey', 'proofPublicKey'])
+        && request.resource.data.keys().hasOnly(['userId', 'kdf', 'iterations', 'salt', 'iv', 'wrappedKey', 'proofPublicKey', 'bootstrap'])
         && request.resource.data.keys().hasAll(['userId', 'kdf', 'iterations', 'salt', 'iv', 'wrappedKey', 'proofPublicKey'])
         && request.resource.data.userId == userId
+        && (!('bootstrap' in request.resource.data) || request.resource.data.bootstrap == true)
         && request.resource.data.kdf == 'PBKDF2-SHA256'
         && request.resource.data.iterations == 310000
         && request.resource.data.salt is string
@@ -188,6 +189,19 @@ service cloud.firestore {
 
     match /crypto-password-activations/{userId} {
       allow read: if signedIn() && request.auth.uid == userId;
+      allow write: if false;
+    }
+
+    match /crypto-recipients/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow write: if false;
+    }
+
+    match /crypto-deliveries/{userId}/channels/{deliveryId} {
+      allow read: if signedIn() && request.auth.uid == userId && (resource == null || (
+        resource.data.userId == userId && resource.data.channelId is string &&
+        (resource.data.channelId in ["group", "updates", "suggestions"] || isDmParticipant(resource.data.channelId))
+      ));
       allow write: if false;
     }
 
@@ -279,6 +293,7 @@ service cloud.firestore {
         && (
           (
             request.auth.uid == resource.data.userId
+             && !("encrypted" in resource.data)
              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["text", "edited", "editedAt"])
              && (!("text" in request.resource.data) || request.resource.data.text is string)
              && (!("text" in request.resource.data) || request.resource.data.text.size() <= 2500)
@@ -286,6 +301,7 @@ service cloud.firestore {
           )
           || (
             (isAdmin() || isDeveloper())
+            && !("encrypted" in resource.data)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["text", "edited", "editedAt"])
             && (!("text" in request.resource.data) || request.resource.data.text is string)
             && (!("text" in request.resource.data) || request.resource.data.text.size() <= 2500)

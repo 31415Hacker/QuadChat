@@ -10,6 +10,10 @@ import { provisionInitialUserSlots } from "./alpha-provision.js";
 import { verifyAuthoritativeGrant } from "./alpha-channel-authority.js";
 import { userKeyProofPublicX, verifyGoogleUserKey } from "./alpha-user-key-proof.js";
 import { verifySavedSlotProof } from "./alpha-saved-proof.js";
+import { initialIdentityClaim } from "./alpha-identity-claim.js";
+import { registerRecipient } from "./alpha-recipient-registration.js";
+import { deliverChannelKey } from "./alpha-deliver-channel.js";
+import { transitionChannelAuthority } from "./alpha-channel-transition.js";
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const FIREBASE_SERVER_SCOPES = [
@@ -1200,7 +1204,7 @@ export default {
         if (await rate.consumeAlphaKeyAttempt() !== true) throw new Error();
         const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
         const docName = (collection, id) => `${databasePath(account)}/documents/${collection}/${id}`;
-        const stage = await readFirestoreDoc(account, "crypto-password-staging", identity.uid, ["userId", "proofPublicKey"]);
+        const stage = await readFirestoreDoc(account, "crypto-password-staging", identity.uid, ["userId", "proofPublicKey", "bootstrap"]);
         if (!stage?.updateTime || stage.fields?.userId?.stringValue !== identity.uid) throw new Error();
         const profile = await readFirestoreDoc(account, "users", identity.uid);
         const session = await readFirestoreDoc(account, `users/${identity.uid}/loginSessions`, identity.sessionId);
@@ -1220,6 +1224,7 @@ export default {
           { verify: docName("users", identity.uid), currentDocument: { updateTime: profile.updateTime } },
           { verify: docName(`users/${identity.uid}/loginSessions`, identity.sessionId), currentDocument: { updateTime: session.updateTime } },
           { verify: docName("crypto-password-staging", identity.uid), currentDocument: { updateTime: stage.updateTime } },
+          ...(stage.fields?.bootstrap?.booleanValue === true ? initialIdentityClaim(identity.uid, "password", docName) : []),
           { update: { name: docName("crypto-password-activations", identity.uid), fields: {
             userId: { stringValue: identity.uid }, stagedUpdateTime: { timestampValue: stage.updateTime }
           } }, currentDocument: { exists: false } }
@@ -1230,11 +1235,222 @@ export default {
       }
     }
 
-    if (url.pathname === "/alpha/channel-grant") {
+    if (url.pathname === "/alpha/register-recipient") {
       const headers = { ...getCorsHeaders(request), "Cache-Control": "no-store" };
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
       if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, headers);
       if (env.ALPHA_PROVISION_ENABLED !== "true" || env.ALPHA_KEY_RELEASE_ENABLED !== "true") {
+        return json({ error: "Alpha registration unavailable" }, 503, headers);
+      }
+      try {
+        const identity = await requireWorkerActiveSession(request, env);
+        const reader = request.body?.getReader();
+        if (!reader) throw new Error();
+        const chunks = [];
+        let length = 0;
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          length += value.byteLength;
+          if (length > 2048) { await reader.cancel(); throw new Error(); }
+          chunks.push(value);
+        }
+        const bytes = new Uint8Array(length);
+        let offset = 0;
+        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+        const body = JSON.parse(new TextDecoder().decode(bytes));
+        if (!body || typeof body !== "object" || Array.isArray(body) ||
+            Object.keys(body).sort().join(",") !== "nonce,publicKey,signature,slotType") throw new Error();
+        const rate = env.PRESENCE.get(env.PRESENCE.idFromName(`alpha-key-rate:${identity.uid}`));
+        if (await rate.consumeAlphaKeyAttempt() !== true) throw new Error();
+        const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
+        const docName = (collection, id) => `${databasePath(account)}/documents/${collection}/${id}`;
+        const read = (collection, id, mask) => readFirestoreDoc(account, collection, id, mask);
+        const [profile, session] = await Promise.all([
+          read("users", identity.uid), read(`users/${identity.uid}/loginSessions`, identity.sessionId)
+        ]);
+        if (!profile?.updateTime || profile.fields?.banned?.booleanValue === true || !session?.updateTime ||
+            session.fields?.uid?.stringValue !== identity.uid || session.fields?.sessionId?.stringValue !== identity.sessionId ||
+            session.fields?.status?.stringValue !== "active" ||
+            (session.fields?.revoked && session.fields.revoked.booleanValue !== false)) throw new Error();
+        const sessionChecks = [
+          { verify: docName("users", identity.uid), currentDocument: { updateTime: profile.updateTime } },
+          { verify: docName(`users/${identity.uid}/loginSessions`, identity.sessionId), currentDocument: { updateTime: session.updateTime } }
+        ];
+        await registerRecipient({ uid: identity.uid, ...body }, {
+          sessionChecks, documentName: docName,
+          commit: (writes) => commitFirestoreWrites(account, writes),
+          verifyProof: async (input) => {
+            const nonceStore = env.PRESENCE.get(env.PRESENCE.idFromName(`alpha-proof:${identity.uid}`));
+            if (body.slotType === "password") {
+              const stage = await read("crypto-password-staging", identity.uid, ["userId", "proofPublicKey"]);
+              const activation = await read("crypto-password-activations", identity.uid);
+              if (!stage?.updateTime || stage.fields?.userId?.stringValue !== identity.uid ||
+                  !activation?.updateTime || activation.fields?.userId?.stringValue !== identity.uid ||
+                  activation.fields?.stagedUpdateTime?.timestampValue !== stage.updateTime) throw new Error();
+              await verifySavedSlotProof({ ...input, sessionId: identity.sessionId }, {
+                readUser: async () => ({ updateTime: stage.updateTime, fields: { userId: stage.fields.userId,
+                  keySlots: { mapValue: { fields: { password: { mapValue: { fields: { proofPublicKey: stage.fields.proofPublicKey } } } } } } } }),
+                consumeNonce: (value) => nonceStore.consumeAlphaProofNonce(value), documentName: docName
+              });
+              return [
+                { verify: docName("crypto-password-staging", identity.uid), currentDocument: { updateTime: stage.updateTime } },
+                { verify: docName("crypto-password-activations", identity.uid), currentDocument: { updateTime: activation.updateTime } }
+              ];
+            }
+            return [await verifySavedSlotProof({ ...input, sessionId: identity.sessionId }, {
+              readUser: (uid) => read("crypto-users", uid),
+              consumeNonce: (value) => nonceStore.consumeAlphaProofNonce(value), documentName: docName
+            })];
+          }
+        });
+        return json({ ok: true }, 200, headers);
+      } catch {
+        return json({ error: "Request denied" }, 403, headers);
+      }
+    }
+
+    if (url.pathname === "/alpha/create-channel") {
+      const headers = { ...getCorsHeaders(request), "Cache-Control": "no-store" };
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
+      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, headers);
+      if (env.ALPHA_PROVISION_ENABLED !== "true" || env.ALPHA_KEY_RELEASE_ENABLED !== "true") {
+        return json({ error: "Alpha channel creation unavailable" }, 503, headers);
+      }
+      let masterKey;
+      try {
+        const identity = await requireWorkerActiveSession(request, env);
+        const reader = request.body?.getReader();
+        if (!reader) throw new Error();
+        let length = 0;
+        const chunks = [];
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          length += value.byteLength;
+          if (length > 2048) { await reader.cancel(); throw new Error(); }
+          chunks.push(value);
+        }
+        const bytes = new Uint8Array(length);
+        let offset = 0;
+        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+        const body = JSON.parse(new TextDecoder().decode(bytes));
+        if (!body || typeof body !== "object" || Array.isArray(body) ||
+            Object.keys(body).sort().join(",") !== "channelId,nonce,signature,slotType" ||
+            typeof body.channelId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(body.channelId) ||
+            !["password", "google"].includes(body.slotType)) throw new Error();
+        const rate = env.PRESENCE.get(env.PRESENCE.idFromName(`alpha-key-rate:${identity.uid}`));
+        if (await rate.consumeAlphaKeyAttempt() !== true) throw new Error();
+        const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
+        const docName = (collection, id) => `${databasePath(account)}/documents/${collection}/${id}`;
+        const read = (collection, id, mask) => readFirestoreDoc(account, collection, id, mask);
+        const [session, recipient] = await Promise.all([
+          read(`users/${identity.uid}/loginSessions`, identity.sessionId), read("crypto-recipients", identity.uid)
+        ]);
+        if (!session?.updateTime || session.fields?.uid?.stringValue !== identity.uid ||
+            session.fields?.sessionId?.stringValue !== identity.sessionId || session.fields?.status?.stringValue !== "active" ||
+            (session.fields?.revoked && session.fields.revoked.booleanValue !== false) ||
+            !recipient?.updateTime || recipient.fields?.userId?.stringValue !== identity.uid) throw new Error();
+        const requestDigest = await sha256Hex(JSON.stringify(["quadchat-channel-create-v1", identity.uid, body.channelId]));
+        const nonceStore = env.PRESENCE.get(env.PRESENCE.idFromName(`alpha-proof:${identity.uid}`));
+        const input = { uid: identity.uid, sessionId: identity.sessionId, slotType: body.slotType,
+          action: "create-channel", requestDigest, nonce: body.nonce, signature: body.signature };
+        let proofChecks;
+        if (body.slotType === "password") {
+          const stage = await read("crypto-password-staging", identity.uid, ["userId", "proofPublicKey"]);
+          const activation = await read("crypto-password-activations", identity.uid);
+          if (!stage?.updateTime || stage.fields?.userId?.stringValue !== identity.uid ||
+              !activation?.updateTime || activation.fields?.userId?.stringValue !== identity.uid ||
+              activation.fields?.stagedUpdateTime?.timestampValue !== stage.updateTime) throw new Error();
+          await verifySavedSlotProof(input, {
+            readUser: async () => ({ updateTime: stage.updateTime, fields: { userId: stage.fields.userId,
+              keySlots: { mapValue: { fields: { password: { mapValue: { fields: { proofPublicKey: stage.fields.proofPublicKey } } } } } } } }),
+            consumeNonce: (value) => nonceStore.consumeAlphaProofNonce(value), documentName: docName
+          });
+          proofChecks = [
+            { verify: docName("crypto-password-staging", identity.uid), currentDocument: { updateTime: stage.updateTime } },
+            { verify: docName("crypto-password-activations", identity.uid), currentDocument: { updateTime: activation.updateTime } }
+          ];
+        } else {
+          proofChecks = [await verifySavedSlotProof(input, { readUser: (uid) => read("crypto-users", uid),
+            consumeNonce: (value) => nonceStore.consumeAlphaProofNonce(value), documentName: docName })];
+        }
+        masterKey = Uint8Array.from(atob(env.ALPHA_CHANNEL_MASTER_KEY || ""), (character) => character.charCodeAt(0));
+        const escrowPublicKey = JSON.parse(env.ALPHA_ESCROW_PUBLIC_KEY || "null");
+        await transitionChannelAuthority({ uid: identity.uid, channelId: body.channelId, action: "create", expectedVersion: 0 }, {
+          readDocument: read, documentName: docName, masterKey, escrowPublicKey,
+          additionalChecks: [
+            { verify: docName(`users/${identity.uid}/loginSessions`, identity.sessionId), currentDocument: { updateTime: session.updateTime } },
+            { verify: docName("crypto-recipients", identity.uid), currentDocument: { updateTime: recipient.updateTime } },
+            ...proofChecks
+          ],
+          commit: (writes) => commitFirestoreWrites(account, writes)
+        });
+        return json({ ok: true }, 200, headers);
+      } catch {
+        return json({ error: "Request denied" }, 403, headers);
+      } finally {
+        masterKey?.fill(0);
+      }
+    }
+
+    if (url.pathname === "/alpha/deliver-channel") {
+      const headers = { ...getCorsHeaders(request), "Cache-Control": "no-store" };
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
+      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, headers);
+      if (env.ALPHA_PROVISION_ENABLED !== "true" || env.ALPHA_KEY_RELEASE_ENABLED !== "true") {
+        return json({ error: "Alpha delivery unavailable" }, 503, headers);
+      }
+      let masterKey;
+      try {
+        const identity = await requireWorkerActiveSession(request, env);
+        const reader = request.body?.getReader();
+        if (!reader) throw new Error();
+        let length = 0;
+        const chunks = [];
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          length += value.byteLength;
+          if (length > 1024) { await reader.cancel(); throw new Error(); }
+          chunks.push(value);
+        }
+        const bytes = new Uint8Array(length);
+        let offset = 0;
+        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+        const body = JSON.parse(new TextDecoder().decode(bytes));
+        if (!body || typeof body !== "object" || Array.isArray(body) ||
+            Object.keys(body).sort().join(",") !== "channelId,keyVersion") throw new Error();
+        const rate = env.PRESENCE.get(env.PRESENCE.idFromName(`alpha-key-rate:${identity.uid}`));
+        if (await rate.consumeAlphaKeyAttempt() !== true) throw new Error();
+        const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
+        const docName = (collection, id) => `${databasePath(account)}/documents/${collection}/${id}`;
+        const session = await readFirestoreDoc(account, `users/${identity.uid}/loginSessions`, identity.sessionId);
+        if (!session?.updateTime || session.fields?.uid?.stringValue !== identity.uid ||
+            session.fields?.sessionId?.stringValue !== identity.sessionId || session.fields?.status?.stringValue !== "active" ||
+            (session.fields?.revoked && session.fields.revoked.booleanValue !== false)) throw new Error();
+        masterKey = Uint8Array.from(atob(env.ALPHA_CHANNEL_MASTER_KEY || ""), (character) => character.charCodeAt(0));
+        await deliverChannelKey({ uid: identity.uid, channelId: body.channelId, keyVersion: body.keyVersion }, {
+          readDocument: (collection, id) => readFirestoreDoc(account, collection, id), documentName: docName,
+          sessionChecks: [{ verify: docName(`users/${identity.uid}/loginSessions`, identity.sessionId), currentDocument: { updateTime: session.updateTime } }],
+          masterKey, commit: (writes) => commitFirestoreWrites(account, writes)
+        });
+        return json({ ok: true }, 200, headers);
+      } catch {
+        return json({ error: "Request denied" }, 403, headers);
+      } finally {
+        masterKey?.fill(0);
+      }
+    }
+
+    if (url.pathname === "/alpha/channel-grant") {
+      const headers = { ...getCorsHeaders(request), "Cache-Control": "no-store" };
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
+      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, headers);
+      // Legacy protocol accepts raw user keys and is retained only for isolated
+      // compatibility tests. Never enable this flag in a deployed environment.
+      if (env.ALPHA_PROVISION_ENABLED !== "true" || env.ALPHA_KEY_RELEASE_ENABLED !== "true" ||
+          env.ALPHA_USER_KEY_COMPAT_TEST_ONLY !== "true") {
         return json({ error: "Alpha grant unavailable" }, 503, headers);
       }
       let userKey;
@@ -1334,16 +1550,22 @@ export default {
         if (!body || typeof body !== "object" || Array.isArray(body) ||
             Object.keys(body).some((name) => !["action", "requestDigest", "slotType"].includes(name)) ||
             !["password", "google"].includes(body.slotType) ||
-            !["grant-channel", "update-slot", "rotate-channel", "activate-password"].includes(body.action) ||
+            !["grant-channel", "update-slot", "rotate-channel", "activate-password", "register-recipient", "create-channel"].includes(body.action) ||
             (body.action === "activate-password" && body.slotType !== "password")) throw new Error();
         const rate = env.PRESENCE.get(env.PRESENCE.idFromName(`alpha-key-rate:${identity.uid}`));
         if (await rate.consumeAlphaKeyAttempt() !== true) throw new Error();
         const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
-        if (body.action === "activate-password") {
+        if (body.action === "activate-password" || (["register-recipient", "create-channel"].includes(body.action) && body.slotType === "password")) {
           const stage = await readFirestoreDoc(account, "crypto-password-staging", identity.uid, ["userId", "proofPublicKey"]);
           if (!stage?.updateTime || stage.fields?.userId?.stringValue !== identity.uid ||
-              !stage.fields?.proofPublicKey?.mapValue ||
+              !stage.fields?.proofPublicKey?.mapValue) throw new Error();
+          if (body.action === "activate-password" &&
               body.requestDigest !== await sha256Hex(JSON.stringify(["quadchat-password-activation-v1", identity.uid, stage.updateTime]))) throw new Error();
+          if (body.action === "register-recipient" || body.action === "create-channel") {
+            const activation = await readFirestoreDoc(account, "crypto-password-activations", identity.uid);
+            if (activation?.fields?.userId?.stringValue !== identity.uid ||
+                activation.fields?.stagedUpdateTime?.timestampValue !== stage.updateTime) throw new Error();
+          }
         } else {
           const document = await readFirestoreDoc(account, "crypto-users", identity.uid);
           if (document?.fields?.userId?.stringValue !== identity.uid ||
@@ -1363,7 +1585,10 @@ export default {
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
       if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, headers);
       // Channel grants and escrow are not ready; this route remains opt-in.
-      if (env.ALPHA_PROVISION_ENABLED !== "true" || env.ALPHA_KEY_RELEASE_ENABLED !== "true") {
+      // This legacy Google bootstrap requires a raw user key; the new alpha
+      // flow must not expose it when its normal feature gates are enabled.
+      if (env.ALPHA_PROVISION_ENABLED !== "true" || env.ALPHA_KEY_RELEASE_ENABLED !== "true" ||
+          env.ALPHA_USER_KEY_COMPAT_TEST_ONLY !== "true") {
         return json({ error: "Alpha provisioning unavailable" }, 503, headers);
       }
       try {
@@ -2134,7 +2359,10 @@ export class PresenceServer extends DurableObject {
       const timestamps = Array.isArray(previous)
         ? previous.filter((value) => Number.isFinite(value) && value > now - 60_000 && value <= now)
         : [];
-      const allowed = timestamps.length < 5;
+      // First-time setup uses seven authenticated operations (slot nonce and
+      // activation, recipient nonce and registration, channel nonce and
+      // creation, then delivery). Keep a bounded budget with room for retries.
+      const allowed = timestamps.length < 12;
       if (allowed) timestamps.push(now);
       await transaction.put("alpha-key-attempts", timestamps);
       return allowed;

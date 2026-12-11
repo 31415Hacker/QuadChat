@@ -6,6 +6,7 @@ import { getSlotProofPublicKey, signSlotProof } from "../../src/crypto/slot-proo
 import { wrapMemberChannelKey } from "../../src/crypto/slots.js";
 import { channelGrantDigest } from "../../src/crypto/channel-grant.js";
 import { sealAuthoritativeChannelKey } from "../src/alpha-channel-authority.js";
+import { deriveChannelRecipient, recipientRegistrationDigest } from "../../src/crypto/channel-recipient.js";
 
 describe("alpha key endpoint", () => {
   it("is unavailable by default without releasing material", async () => {
@@ -23,10 +24,20 @@ describe("alpha key endpoint", () => {
     expect(activation.headers.get("Cache-Control")).toBe("no-store");
   });
 
+  it("keeps raw-user-key legacy routes disabled under normal alpha flags", async () => {
+    const enabled = { ...env, ALPHA_PROVISION_ENABLED: "true", ALPHA_KEY_RELEASE_ENABLED: "true" };
+    for (const path of ["/alpha/provision", "/alpha/channel-grant"]) {
+      const response = await worker.fetch(new Request(`https://example.com${path}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
+      }), enabled, {});
+      expect(response.status).toBe(503);
+    }
+  });
+
   it("counts concurrent attempts durably per object", async () => {
     const stub = env.PRESENCE.get(env.PRESENCE.newUniqueId());
     const results = await Promise.all(Array.from({ length: 15 }, () => stub.consumeAlphaKeyAttempt()));
-    expect(results.filter(Boolean)).toHaveLength(5);
+    expect(results.filter(Boolean)).toHaveLength(12);
     expect(await stub.consumeAlphaKeyAttempt()).toBe(false);
     const other = env.PRESENCE.get(env.PRESENCE.newUniqueId());
     expect(await other.consumeAlphaKeyAttempt()).toBe(true);
@@ -61,6 +72,7 @@ describe("alpha key endpoint", () => {
     let savedGoogle = null;
     let authority = null;
     let stagedProof = null;
+    let bootstrapStage = false;
     let stageUser = uid;
     let conflict = false;
     const updateTime = "2026-01-01T00:00:00.000000Z";
@@ -70,9 +82,9 @@ describe("alpha key endpoint", () => {
       if (target === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "fixture", expires_in: 3600 });
       if (target.includes(`/crypto-password-staging/${uid}?`)) {
         const mask = new URL(target).searchParams.getAll("mask.fieldPaths");
-        expect(mask.sort()).toEqual(["proofPublicKey", "userId"]);
+        expect([["proofPublicKey", "userId"], ["bootstrap", "proofPublicKey", "userId"]]).toContainEqual(mask.sort());
         return stagedProof ? Response.json({ updateTime, fields: {
-          userId: { stringValue: stageUser },
+          userId: { stringValue: stageUser }, ...(bootstrapStage ? { bootstrap: { booleanValue: true } } : {}),
           proofPublicKey: { mapValue: { fields: Object.fromEntries(Object.entries(stagedProof).map(([name, value]) => [name, { stringValue: value }])) } }
         } }) : new Response(null, { status: 404 });
       }
@@ -148,7 +160,7 @@ describe("alpha key endpoint", () => {
         method: "POST", headers: { Authorization: `Bearer ${sessionToken}`, "Content-Type": "application/json" },
         body: JSON.stringify({ userId: uid, credential: freshToken, slots: { google: googleSlot }, channelWraps: [], userKey: bytesToBase64(userKey) })
       }), {
-        ...env, ALPHA_PROVISION_ENABLED: "true", ALPHA_KEY_RELEASE_ENABLED: "true",
+        ...env, ALPHA_PROVISION_ENABLED: "true", ALPHA_KEY_RELEASE_ENABLED: "true", ALPHA_USER_KEY_COMPAT_TEST_ONLY: "true",
         GOOGLE_SLOT_MASTER_SECRET: bytesToBase64(secret),
         FIREBASE_SERVICE_ACCOUNT_KEY: JSON.stringify({ project_id: "quadchat-cf697", client_email: "test@example.com", private_key: privateKey })
       }, {});
@@ -164,6 +176,7 @@ describe("alpha key endpoint", () => {
       const encodedUserKey = bytesToBase64(userKey);
       const digest = await channelGrantDigest(wrap, encodedUserKey);
       const alphaEnv = { ...env, ALPHA_PROVISION_ENABLED: "true", ALPHA_KEY_RELEASE_ENABLED: "true",
+        ALPHA_USER_KEY_COMPAT_TEST_ONLY: "true",
         ALPHA_CHANNEL_MASTER_KEY: bytesToBase64(channelMaster),
         FIREBASE_SERVICE_ACCOUNT_KEY: JSON.stringify({ project_id: "quadchat-cf697", client_email: "test@example.com", private_key: privateKey }) };
       const nonceResponse = await worker.fetch(new Request("https://example.com/alpha/proof-nonce", {
@@ -186,6 +199,27 @@ describe("alpha key endpoint", () => {
           ? { consumeAlphaKeyAttempt: async () => true }
           : env.PRESENCE.get(env.PRESENCE.idFromName(name))
       } };
+      const recipient = await deriveChannelRecipient(uid, userKey);
+      const recipientDigest = await recipientRegistrationDigest(uid, recipient.publicKey);
+      const recipientChallenge = await worker.fetch(new Request("https://example.com/alpha/proof-nonce", {
+        method: "POST", headers: { Authorization: `Bearer ${sessionToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ slotType: "google", action: "register-recipient", requestDigest: recipientDigest })
+      }), activationEnv, {});
+      expect(recipientChallenge.status).toBe(200);
+      const recipientNonce = (await recipientChallenge.json()).nonce;
+      const recipientSignature = await signSlotProof({ uid, slotType: "google", action: "register-recipient",
+        nonce: recipientNonce, requestDigest: recipientDigest, sessionId }, userKey);
+      const register = (publicKey) => worker.fetch(new Request("https://example.com/alpha/register-recipient", {
+        method: "POST", headers: { Authorization: `Bearer ${sessionToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ publicKey, slotType: "google", nonce: recipientNonce, signature: recipientSignature })
+      }), activationEnv, {});
+      const other = await deriveChannelRecipient(uid, crypto.getRandomValues(new Uint8Array(32)));
+      expect((await register(other.publicKey)).status).toBe(403);
+      expect((await register(recipient.publicKey)).status).toBe(200);
+      expect(provisionWrites.some((write) => write.verify?.endsWith(`/crypto-users/${uid}`))).toBe(true);
+      expect(provisionWrites.some((write) => write.update?.name.endsWith(`/crypto-recipients/${uid}`) &&
+        write.currentDocument?.exists === false)).toBe(true);
+      expect((await register(recipient.publicKey)).status).toBe(403);
       const digestBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(
         JSON.stringify(["quadchat-password-activation-v1", uid, updateTime])
       ));
@@ -212,6 +246,20 @@ describe("alpha key endpoint", () => {
         method: "POST", headers: { Authorization: `Bearer ${sessionToken}`, "Content-Type": "application/json" },
         body: JSON.stringify({ slotType: "password", action: "activate-password", requestDigest: activationDigest })
       }), activationEnv, {});
+      bootstrapStage = true;
+      const bootstrapChallenge = await requestChallenge();
+      const bootstrapNonce = (await bootstrapChallenge.json()).nonce;
+      const bootstrapSignature = await signSlotProof({ uid, slotType: "password", action: "activate-password",
+        nonce: bootstrapNonce, requestDigest: activationDigest, sessionId }, userKey);
+      expect((await worker.fetch(new Request("https://example.com/alpha/activate-password", {
+        method: "POST", headers: { Authorization: `Bearer ${sessionToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ nonce: bootstrapNonce, signature: bootstrapSignature })
+      }), activationEnv, {})).status).toBe(200);
+      expect(provisionWrites.some((write) => write.update?.name.endsWith(`/crypto-identity-claims/${uid}`) &&
+        write.currentDocument?.exists === false)).toBe(true);
+      expect(provisionWrites.some((write) => write.verify?.endsWith(`/crypto-users/${uid}`) &&
+        write.currentDocument?.exists === false)).toBe(true);
+      bootstrapStage = false;
       stagedProof = null;
       expect((await requestChallenge()).status).toBe(403);
       stagedProof = googleSlot.proofPublicKey;

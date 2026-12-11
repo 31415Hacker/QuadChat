@@ -1,0 +1,68 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Alpha recovery capability</title></head>
+<body><p id="result">PENDING</p>
+<script type="module">
+import { createRecoveryKeyring } from "/src/crypto/recovery.js";
+import { sealChannelDelivery } from "/src/crypto/channel-delivery.js";
+import { writeAlphaTextMessage, readAlphaTextMessage } from "/src/crypto/alpha-message.js";
+try {
+  const sessionId = "bfb40273-2b78-4fb4-a80a-bb5199f531ed";
+  const records = new Map();
+  const delivery = new Map();
+  const create = (uid) => {
+    const ring = createRecoveryKeyring({
+      loadSlots: async () => null,
+      loadChannelWrap: async () => null,
+      loadChannelDelivery: async (owner) => delivery.get(owner),
+      loadStagedPassword: async (owner) => {
+        const value = records.get(owner);
+        return value?.activated ? { userId: owner, slot: value.slot, updateTime: value.version,
+          activatedUpdateTime: value.activated } : null;
+      }
+    });
+    return { ring, adapters: {
+      sessionId,
+      readStage: async (owner) => {
+        const value = records.get(owner);
+        return value ? { slot: value.slot, updateTime: value.version, bootstrap: true } : null;
+      },
+      writeStage: async (owner, slot, options) => {
+        if (!options.bootstrap || records.has(owner)) throw new Error();
+        records.set(owner, { slot, version: "2026-01-01T00:00:00Z" });
+        return records.get(owner).version;
+      },
+      issueNonce: async () => "a".repeat(32),
+      activate: async () => { records.get(uid).activated = records.get(uid).version; }
+    } };
+  };
+  const alice = create("alice"), bob = create("bob");
+  await alice.ring.bootstrapPassword("alice", "fixture", alice.adapters);
+  await bob.ring.bootstrapPassword("bob", "fixture", bob.adapters);
+  const channelKey = crypto.getRandomValues(new Uint8Array(32));
+  for (const [uid, ring] of [["alice", alice.ring], ["bob", bob.ring]]) {
+    const recipientPublicKey = await ring.getRecipientPublicKey(uid);
+    delivery.set(uid, await sealChannelDelivery({ userId: uid, channelId: "group", keyVersion: 1, recipientPublicKey, channelKey }));
+  }
+  let stored;
+  await writeAlphaTextMessage({ channelId: "group", messageId: "one", userId: "alice", text: "browser fixture" }, {
+    readCurrentVersion: async () => 1, getChannelKey: (channel, version) => alice.ring.getChannelKey(channel, version),
+    writeEncrypted: async (record) => { stored = record; }
+  });
+  if (JSON.stringify(stored).includes("browser fixture")) throw new Error();
+  alice.ring.clear(); bob.ring.clear();
+  if (!await alice.ring.unlockPassword("alice", "fixture") || !await bob.ring.unlockPassword("bob", "fixture")) throw new Error();
+  const text = await readAlphaTextMessage({ channelId: "group", messageId: "one", userId: "alice", encrypted: stored.encrypted },
+    { getChannelKey: (channel, version) => bob.ring.getChannelKey(channel, version) });
+  if (text !== "browser fixture") throw new Error();
+  let rejected = false;
+  try {
+    await readAlphaTextMessage({ channelId: "group", messageId: "other", userId: "alice", encrypted: stored.encrypted },
+      { getChannelKey: (channel, version) => bob.ring.getChannelKey(channel, version) });
+  } catch { rejected = true; }
+  if (!rejected) throw new Error();
+  channelKey.fill(0); alice.ring.clear(); bob.ring.clear();
+  document.querySelector("#result").textContent = "PASS";
+} catch {
+  document.querySelector("#result").textContent = "FAIL";
+}
+</script></body></html>
