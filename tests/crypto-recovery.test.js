@@ -30,6 +30,55 @@ test("password-change preparation verifies the current password and preserves th
   ring.clear();
 });
 
+test("Google bootstrap stages locally verified ciphertext and retries without sending raw keys to activation", async () => {
+  const wrappingKey = crypto.getRandomValues(new Uint8Array(32));
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const ring = createRecoveryKeyring({ loadSlots: async () => null, loadChannelWrap: async () => null });
+  let stage;
+  let writes = 0;
+  let activations = 0;
+  const adapters = {
+    sessionId: "bfb40273-2b78-4fb4-a80a-bb5199f531ed",
+    readStage: async () => stage,
+    writeStage: async (_uid, slot) => { writes++; stage = { slot, updateTime: "stage-version" }; return stage.updateTime; },
+    issueNonce: async (body) => {
+      assert.deepEqual(Object.keys(body).sort(), ["action", "requestDigest", "slotType"]);
+      assert.equal(body.action, "activate-google");
+      assert.equal(JSON.stringify(body).includes(Buffer.from(wrappingKey).toString("base64")), false);
+      assert.equal(JSON.stringify(body).includes(Buffer.from(salt).toString("base64")), false);
+      return "a".repeat(32);
+    },
+    activate: async (proof) => {
+      assert.deepEqual(Object.keys(proof).sort(), ["nonce", "signature"]);
+      if (activations++ === 0) throw new Error("response lost");
+    }
+  };
+  await assert.rejects(ring.bootstrapGoogle("alice", wrappingKey, salt, adapters), /response lost/);
+  await assert.rejects(ring.getChannelKey("group", 1), /locked/);
+  await assert.rejects(ring.bootstrapGoogle("alice", new Uint8Array(32), salt, adapters));
+  assert.equal(await ring.bootstrapGoogle("alice", wrappingKey, salt, adapters), true);
+  assert.equal(writes, 1);
+  ring.clear();
+  wrappingKey.fill(0);
+  salt.fill(0);
+});
+
+test("Google recovery requires activation bound to the staged document version", async () => {
+  const userKey = crypto.getRandomValues(new Uint8Array(32));
+  const wrappingKey = crypto.getRandomValues(new Uint8Array(32));
+  const stage = { userId: "alice", updateTime: "one", activatedUpdateTime: "one",
+    slot: await createGoogleSlot("alice", wrappingKey, new Uint8Array(16), userKey) };
+  const ring = createRecoveryKeyring({ loadSlots: async () => null, loadChannelWrap: async () => null,
+    loadStagedGoogle: async () => stage });
+  assert.equal(await ring.unlockGoogle("alice", wrappingKey), true);
+  ring.clear();
+  stage.activatedUpdateTime = "other";
+  await assert.rejects(ring.unlockGoogle("alice", wrappingKey), /unavailable/);
+  await assert.rejects(ring.getChannelKey("group", 1), /locked/);
+  userKey.fill(0);
+  wrappingKey.fill(0);
+});
+
 test("password bootstrap rejects unsupported recipient crypto before creating a stage", async () => {
   let wrote = false;
   const ring = createRecoveryKeyring({ loadSlots: async () => null, loadChannelWrap: async () => null,

@@ -68,6 +68,14 @@ assert.equal((await fire("crypto-users/alice", "PATCH", { fields: { userId: str(
 const stage = { fields: { userId: str("alice"), kdf: str("PBKDF2-SHA256"), iterations: { integerValue: "310000" },
   salt: str("A".repeat(22) + "=="), iv: str("A".repeat(16)), wrappedKey: str("A".repeat(64)),
   proofPublicKey: { mapValue: { fields: { kty: str("OKP"), crv: str("Ed25519"), x: str("A".repeat(43)) } } } } };
+const googleStage = { fields: { userId: str("alice"), kdf: str("HKDF-SHA256"), salt: str("A".repeat(22) + "=="),
+  info: str("quadchat-3.0.0-google-slot-wrap:alice"), iv: str("A".repeat(16)), wrappedKey: str("A".repeat(64)),
+  proofPublicKey: stage.fields.proofPublicKey } };
+assert.equal((await fire("crypto-google-staging/alice", "PATCH", googleStage, "bob")).status, 403, "another user cannot stage a Google slot");
+assert.equal((await fire("crypto-google-staging/alice", "PATCH", googleStage, "alice")).ok, true, "owner can create a Google stage");
+assert.equal((await fire("crypto-google-staging/alice", "PATCH", googleStage, "alice")).status, 403, "Google stage is immutable");
+assert.equal((await fire("crypto-google-staging/alice", "GET", undefined, "bob")).status, 403, "another user cannot read Google stage");
+assert.equal((await fire("crypto-google-activations/alice", "PATCH", { fields: {} }, "alice")).status, 403, "clients cannot activate a Google stage");
 const bootstrapStage = { fields: { ...stage.fields, userId: str("bob"), bootstrap: { booleanValue: true } } };
 assert.equal((await fire("crypto-password-staging/bob", "PATCH", bootstrapStage, "bob")).ok, true,
   "owner can create an immutable bootstrap stage");

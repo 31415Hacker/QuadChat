@@ -1,12 +1,12 @@
-import { importAesKey } from "./primitives.js";
-import { createPasswordSlot, unlockGoogleSlot, unlockPasswordSlot, unwrapMemberChannelKey } from "./slots.js";
+import { importAesKey, toBase64 } from "./primitives.js";
+import { createGoogleSlot, createPasswordSlot, unlockGoogleSlot, unlockPasswordSlot, unwrapMemberChannelKey } from "./slots.js";
 import { signSlotProof, supportsSlotProof } from "./slot-proof.js";
 import { deriveChannelRecipient, recipientRegistrationDigest, supportsChannelRecipient } from "./channel-recipient.js";
 import { openChannelDelivery } from "./channel-delivery.js";
 
 // Keyring is memory-only. Call clear() on sign-out or session replacement.
 // Storage/network adapters must perform server-authorized reads.
-export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadChannelDelivery, loadStagedPassword,
+export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadChannelDelivery, loadStagedPassword, loadStagedGoogle,
   checkProofSupport = supportsSlotProof, checkRecipientSupport = supportsChannelRecipient }) {
   let identity = null;
   let userKey = null;
@@ -107,6 +107,62 @@ export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadChannelD
       const signature = await signSlotProof({ uid, sessionId, slotType, action, requestDigest, nonce }, userKey);
       if (current !== generation) throw new Error("Recovery cancelled.");
       return { channelId, slotType, nonce, signature };
+    },
+    // Experimental client-only Google bootstrap. The adapters must eventually
+    // be backed by an immutable stage and a version-checked server activation.
+    // They receive neither the wrapping key nor the raw user key.
+    async bootstrapGoogle(uid, wrappingKey, salt, { sessionId, readStage, writeStage, issueNonce, activate }) {
+      if (typeof uid !== "string" || !uid || !(wrappingKey instanceof Uint8Array) || wrappingKey.length !== 32 ||
+          !(salt instanceof Uint8Array) || salt.length !== 16 ||
+          [readStage, writeStage, issueNonce, activate].some((fn) => typeof fn !== "function")) {
+        throw new Error("Google setup unavailable.");
+      }
+      clear();
+      const current = generation;
+      let raw;
+      try {
+        if (await loadSlots(uid)) throw new Error("Google setup unavailable.");
+        if (current !== generation || !await checkProofSupport() || !await checkRecipientSupport()) throw new Error("Google setup unavailable.");
+        let stage = await readStage(uid);
+        if (current !== generation) throw new Error("Recovery cancelled.");
+        if (stage && stage.slot?.salt !== toBase64(salt)) throw new Error("Google setup unavailable.");
+        raw = stage ? await unlockGoogleSlot(uid, wrappingKey, stage.slot) : crypto.getRandomValues(new Uint8Array(32));
+        if (current !== generation) throw new Error("Recovery cancelled.");
+        userKey = raw;
+        raw = null;
+        identity = uid;
+        if (!stage) {
+          const slot = await createGoogleSlot(uid, wrappingKey, salt, userKey);
+          const reopened = await unlockGoogleSlot(uid, wrappingKey, slot);
+          try {
+            if (current !== generation || !userKey) throw new Error("Recovery cancelled.");
+            let difference = 0;
+            for (let index = 0; index < 32; index++) difference |= reopened[index] ^ userKey[index];
+            if (difference !== 0) throw new Error("Google setup unavailable.");
+          } finally {
+            reopened.fill(0);
+          }
+          const updateTime = await writeStage(uid, slot);
+          stage = { slot, updateTime };
+        }
+        if (current !== generation || typeof stage.updateTime !== "string" || !stage.updateTime) throw new Error("Recovery cancelled.");
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(
+          JSON.stringify(["quadchat-google-activation-v1", uid, stage.updateTime])
+        )));
+        const requestDigest = Array.from(digest, (value) => value.toString(16).padStart(2, "0")).join("");
+        const action = "activate-google";
+        const nonce = await issueNonce({ slotType: "google", action, requestDigest });
+        if (current !== generation) throw new Error("Recovery cancelled.");
+        const signature = await signSlotProof({ uid, sessionId, slotType: "google", action, nonce, requestDigest }, userKey);
+        if (current !== generation) throw new Error("Recovery cancelled.");
+        await activate({ nonce, signature });
+        if (current !== generation) throw new Error("Recovery cancelled.");
+        return true;
+      } catch (error) {
+        raw?.fill(0);
+        if (current === generation) clear();
+        throw error;
+      }
     },
     // Bootstrap stays in the keyring: adapters receive only the wrapped slot
     // and activation proof, never the password or raw user key.
@@ -212,10 +268,14 @@ export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadChannelD
       if (!slots.password) throw new Error("Password recovery unavailable.");
       return unlockPasswordSlot(uid, password, slots.password);
     }, Boolean(loadStagedPassword)),
-    unlockGoogle: (uid, wrappingKey) => unlock(uid, (slots) => {
-      if (!slots.google) throw new Error("Google recovery unavailable.");
-      return unlockGoogleSlot(uid, wrappingKey, slots.google);
-    }),
+    unlockGoogle: (uid, wrappingKey) => unlock(uid, async (slots) => {
+      if (slots.google) return unlockGoogleSlot(uid, wrappingKey, slots.google);
+      if (!loadStagedGoogle) throw new Error("Google recovery unavailable.");
+      const staged = await loadStagedGoogle(uid);
+      if (!staged || staged.userId !== uid || !staged.updateTime ||
+          staged.updateTime !== staged.activatedUpdateTime || !staged.slot) throw new Error("Google recovery unavailable.");
+      return unlockGoogleSlot(uid, wrappingKey, staged.slot);
+    }, Boolean(loadStagedGoogle)),
     async getChannelKey(channelId, keyVersion) {
       if (!userKey || !identity) throw new Error("Keyring is locked.");
       const current = generation;

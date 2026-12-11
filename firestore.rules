@@ -192,6 +192,36 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Google slots follow the same owner-only, immutable staging model.
+    match /crypto-google-staging/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow create: if signedIn() && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['userId', 'kdf', 'salt', 'info', 'iv', 'wrappedKey', 'proofPublicKey'])
+        && request.resource.data.keys().hasAll(['userId', 'kdf', 'salt', 'info', 'iv', 'wrappedKey', 'proofPublicKey'])
+        && request.resource.data.userId == userId
+        && request.resource.data.kdf == 'HKDF-SHA256'
+        && request.resource.data.info == 'quadchat-3.0.0-google-slot-wrap:' + userId
+        && request.resource.data.salt is string
+        && request.resource.data.salt.matches('^[A-Za-z0-9+/]{22}==$')
+        && request.resource.data.iv is string
+        && request.resource.data.iv.matches('^[A-Za-z0-9+/]{16}$')
+        && request.resource.data.wrappedKey is string
+        && request.resource.data.wrappedKey.matches('^[A-Za-z0-9+/]{64}$')
+        && request.resource.data.proofPublicKey is map
+        && request.resource.data.proofPublicKey.keys().hasOnly(['kty', 'crv', 'x'])
+        && request.resource.data.proofPublicKey.keys().hasAll(['kty', 'crv', 'x'])
+        && request.resource.data.proofPublicKey.kty == 'OKP'
+        && request.resource.data.proofPublicKey.crv == 'Ed25519'
+        && request.resource.data.proofPublicKey.x is string
+        && request.resource.data.proofPublicKey.x.matches('^[A-Za-z0-9_-]{43}$');
+      allow update, delete: if false;
+    }
+
+    match /crypto-google-activations/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow write: if false;
+    }
+
     match /crypto-recipients/{userId} {
       allow read: if signedIn() && request.auth.uid == userId;
       allow write: if false;

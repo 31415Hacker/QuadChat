@@ -90,6 +90,11 @@ export async function mintFreshSession({ identity, userAgent, auth, db, rtdb, no
       transaction.get(proofRef),
       transaction.get(settingsRef)
     ]);
+    // A reset controller can pause new mints before enumerating sessions.
+    // Reading this in the transaction makes concurrent changes conflict.
+    if (settings.exists && settings.data().keyResetInProgress === true) {
+      throw Object.assign(new Error("Sign-in is temporarily unavailable during security maintenance."), { status: 409 });
+    }
     if ((profile.exists && (profile.data().banned === true ||
          ("id" in profile.data() && profile.data().id !== identity.uid) ||
          ("email" in profile.data() && (typeof profile.data().email !== "string" ||

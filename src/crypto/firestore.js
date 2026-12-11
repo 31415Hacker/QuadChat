@@ -64,6 +64,54 @@ export async function loadStagedPasswordSlot(db, userId, { getAppCheckToken } = 
   };
 }
 
+export async function readGoogleStage(db, userId, { getAppCheckToken } = {}) {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(userId)) throw new Error("Google setup unavailable.");
+  const user = getAuth(db.app).currentUser;
+  const project = db.app.options.projectId;
+  if (!user || user.uid !== userId || typeof project !== "string" || !/^[a-z0-9-]+$/.test(project)) {
+    throw new Error("Google setup unavailable.");
+  }
+  const response = await fetch(`https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents/crypto-google-staging/${userId}`, {
+    headers: await firestoreRestHeaders(user, getAppCheckToken), cache: "no-store"
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw Object.assign(new Error("Google setup unavailable."), { status: response.status });
+  const stage = await response.json();
+  const f = stage.fields, p = f?.proofPublicKey?.mapValue?.fields;
+  if (!stage.updateTime || f?.userId?.stringValue !== userId) throw new Error("Google setup unavailable.");
+  return { updateTime: stage.updateTime, slot: {
+    kdf: f.kdf?.stringValue, salt: f.salt?.stringValue, info: f.info?.stringValue,
+    iv: f.iv?.stringValue, wrappedKey: f.wrappedKey?.stringValue,
+    proofPublicKey: { kty: p?.kty?.stringValue, crv: p?.crv?.stringValue, x: p?.x?.stringValue }
+  } };
+}
+
+export async function writeGoogleStage(db, userId, slot, { getAppCheckToken } = {}) {
+  await setDoc(doc(db, "crypto-google-staging", userId), { userId, ...slot });
+  const stage = await readGoogleStage(db, userId, { getAppCheckToken });
+  if (!stage) throw new Error("Google setup unavailable.");
+  return stage.updateTime;
+}
+
+export async function loadStagedGoogleSlot(db, userId, { getAppCheckToken } = {}) {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(userId)) throw new Error("Google recovery unavailable.");
+  const user = getAuth(db.app).currentUser;
+  const project = db.app.options.projectId;
+  if (!user || user.uid !== userId || typeof project !== "string" || !/^[a-z0-9-]+$/.test(project)) {
+    throw new Error("Google recovery unavailable.");
+  }
+  const headers = await firestoreRestHeaders(user, getAppCheckToken);
+  const response = await fetch(`https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents/crypto-google-activations/${userId}`, {
+    headers, cache: "no-store"
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw Object.assign(new Error("Google recovery unavailable."), { status: response.status });
+  const activation = await response.json();
+  const stage = await readGoogleStage(db, userId, { getAppCheckToken });
+  if (!stage || activation.fields?.userId?.stringValue !== userId) return null;
+  return { ...stage, userId, activatedUpdateTime: activation.fields?.stagedUpdateTime?.timestampValue };
+}
+
 // These documents are provisioned by trusted server code; a cache read cannot
 // establish either current membership or a current slot after revocation.
 export async function loadUserSlots(db, userId) {

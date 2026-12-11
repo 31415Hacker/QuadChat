@@ -119,3 +119,17 @@ test("new member bootstrap respects the signup kill switch", async () => {
   }), (error) => error.status === 403);
   assert.equal(records.has("users/user-1"), false);
 });
+
+test("security reset barrier blocks session minting for existing and new members", async () => {
+  for (const existing of [true, false]) {
+    const records = new Map([["approved-users/user@example.com", { uid: "user-1" }], ["settings/app", { keyResetInProgress: true }]]);
+    if (existing) records.set("users/user-1", {});
+    const before = records.size;
+    await assert.rejects(mintFreshSession({
+      identity, db: mockDb(records), nowSeconds: now,
+      auth: { createCustomToken: async () => { throw new Error("unexpected"); } },
+      rtdb: { ref: () => { throw new Error("unexpected"); } }
+    }), (error) => error.status === 409);
+    assert.equal(records.size, before);
+  }
+});

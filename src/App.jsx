@@ -86,9 +86,11 @@ import { completePendingMessage, mergeInitialMessages } from "./utils/optimistic
 import { createMessageQueue, MESSAGE_QUEUE_LIMIT, MESSAGE_QUEUE_WARNING } from "./utils/messageQueue.js";
 import { createRecoveryKeyring } from "./crypto/recovery.js";
 import { supportsSlotProof } from "./crypto/slot-proof.js";
-import { loadChannelDelivery, loadMemberChannelKey, loadStagedPasswordSlot, loadUserSlots, readPasswordStage, writePasswordStage } from "./crypto/firestore.js";
+import { loadChannelDelivery, loadMemberChannelKey, loadStagedGoogleSlot, loadStagedPasswordSlot, loadUserSlots,
+  readGoogleStage, readPasswordStage, writeGoogleStage, writePasswordStage } from "./crypto/firestore.js";
 import { fromBase64 } from "./crypto/primitives.js";
 import { recoveryStep } from "./crypto/recovery-diagnostics.js";
+import { automaticPasswordRecovery } from "./crypto/automatic-password-recovery.js";
 import { writeAlphaTextMessage } from "./crypto/alpha-message.js";
 import { signOutCurrentSession } from "./utils/accountSessions.js";
 import { bootstrapFreshSession, isTransientSessionError, validateSessionUser } from "./utils/sessionBootstrap.js";
@@ -210,6 +212,7 @@ export default function App() {
     alphaKeyringRef.current = createRecoveryKeyring({
       loadSlots: (uid) => loadUserSlots(db, uid),
       loadStagedPassword: (uid) => loadStagedPasswordSlot(db, uid, alphaRestOptions()),
+      loadStagedGoogle: (uid) => loadStagedGoogleSlot(db, uid, alphaRestOptions()),
       loadChannelWrap: (uid, channelId, version) => loadMemberChannelKey(db, uid, channelId, version),
       loadChannelDelivery: async (uid, channelId, version) => {
         const read = () => loadChannelDelivery(db, uid, channelId, version);
@@ -2276,9 +2279,16 @@ export default function App() {
   async function recoverAlphaPassword(sessionUser, passwordValue) {
     if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true") return;
     try {
-      if (!await alphaKeyringRef.current.unlockPassword(sessionUser.uid, passwordValue)) return;
-      setAlphaKeyringGeneration((value) => value + 1);
-      await registerAlphaRecipient(sessionUser, "password");
+      const outcome = await automaticPasswordRecovery({ uid: sessionUser.uid, password: passwordValue }, {
+        readActivated: (uid) => loadStagedPasswordSlot(db, uid, alphaRestOptions()),
+        readSlots: (uid) => loadUserSlots(db, uid),
+        unlock: (uid, password) => alphaKeyringRef.current.unlockPassword(uid, password),
+        bootstrap: async (_uid, password) => { await provisionAlphaPassword(password, sessionUser); return true; }
+      });
+      if (outcome === "unlocked") {
+        setAlphaKeyringGeneration((value) => value + 1);
+        await registerAlphaRecipient(sessionUser, "password");
+      }
     } catch (error) {
       setError(error?.code === "alpha-crypto-unsupported"
         ? "Signed in, but this browser does not support encrypted-key recovery."
@@ -2286,15 +2296,16 @@ export default function App() {
     }
   }
 
-  async function provisionAlphaPassword(passwordValue) {
-    if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true" || !user || !passwordValue) throw new Error("Password setup unavailable.");
-    const tokenResult = await recoveryStep("session", () => user.getIdTokenResult());
+  async function provisionAlphaPassword(passwordValue, sessionUser = user) {
+    if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true" || !sessionUser || !passwordValue ||
+        auth.currentUser?.uid !== sessionUser.uid) throw new Error("Password setup unavailable.");
+    const tokenResult = await recoveryStep("session", () => sessionUser.getIdTokenResult());
     const sessionId = tokenResult.claims.sessionId;
     if (typeof sessionId !== "string") throw new Error("Password setup unavailable.");
     const post = async (path, body) => {
       const response = await fetch(richPresenceApiUrl(path), {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await sessionUser.getIdToken()}` },
         body: JSON.stringify(body), signal: AbortSignal.timeout(10000)
       });
       if (!response.ok) throw Object.assign(new Error("Password setup unavailable."), { status: response.status });
@@ -2307,15 +2318,15 @@ export default function App() {
       issueNonce: (body) => recoveryStep("nonce", async () => (await post("/alpha/proof-nonce", body)).nonce),
       activate: (proof) => recoveryStep("activation", () => post("/alpha/activate-password", proof))
     };
-    const existingSlots = await recoveryStep("slot-read", () => loadUserSlots(db, user.uid));
+    const existingSlots = await recoveryStep("slot-read", () => loadUserSlots(db, sessionUser.uid));
     if (!existingSlots) {
-      await alphaKeyringRef.current.bootstrapPassword(user.uid, passwordValue, adapters);
+      await alphaKeyringRef.current.bootstrapPassword(sessionUser.uid, passwordValue, adapters);
       setAlphaKeyringGeneration((value) => value + 1);
-      await recoveryStep("registration", () => registerAlphaRecipient(user, "password"));
+      await recoveryStep("registration", () => registerAlphaRecipient(sessionUser, "password"));
     } else {
-      const proof = await alphaKeyringRef.current.preparePasswordSlot(user.uid, passwordValue, adapters);
+      const proof = await alphaKeyringRef.current.preparePasswordSlot(sessionUser.uid, passwordValue, adapters);
       await adapters.activate(proof);
-      await recoveryStep("registration", () => registerAlphaRecipient(user, "password"));
+      await recoveryStep("registration", () => registerAlphaRecipient(sessionUser, "password"));
     }
   }
 
@@ -2331,23 +2342,44 @@ export default function App() {
     let wrappingKey;
     try {
       const slots = await loadUserSlots(db, sessionUser.uid);
-      if (!slots) return;
-      if (!slots.google || !freshCredential) throw new Error("Recovery unavailable.");
+      const activated = await loadStagedGoogleSlot(db, sessionUser.uid, alphaRestOptions());
+      if (!freshCredential || (slots && !slots.google)) throw new Error("Recovery unavailable.");
+      if (!slots && !activated && await readPasswordStage(db, sessionUser.uid, alphaRestOptions())) {
+        throw new Error("Recovery unavailable.");
+      }
       if (!await supportsSlotProof()) {
         const error = new Error("Recovery unavailable.");
         error.code = "alpha-crypto-unsupported";
         throw error;
       }
-      const response = await fetch(richPresenceApiUrl("/alpha/google-slot-key"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await sessionUser.getIdToken()}` },
-        body: JSON.stringify({ userId: sessionUser.uid, credential: freshCredential }),
-        signal: AbortSignal.timeout(10000)
-      });
-      if (!response.ok) throw new Error("Recovery unavailable.");
-      const result = await response.json();
+      const post = async (path, body) => {
+        const response = await fetch(richPresenceApiUrl(path), {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${await sessionUser.getIdToken()}` },
+          body: JSON.stringify(body), signal: AbortSignal.timeout(10000)
+        });
+        if (!response.ok) throw new Error("Recovery unavailable.");
+        return response.json();
+      };
+      const result = await post("/alpha/google-slot-key", { userId: sessionUser.uid, credential: freshCredential });
       wrappingKey = fromBase64(result.wrappingKey);
-      await alphaKeyringRef.current.unlockGoogle(sessionUser.uid, wrappingKey);
+      if (slots?.google || activated) {
+        await alphaKeyringRef.current.unlockGoogle(sessionUser.uid, wrappingKey);
+      } else {
+        const salt = fromBase64(result.salt);
+        try {
+          const sessionId = (await sessionUser.getIdTokenResult()).claims.sessionId;
+          await alphaKeyringRef.current.bootstrapGoogle(sessionUser.uid, wrappingKey, salt, {
+            sessionId,
+            readStage: (uid) => readGoogleStage(db, uid, alphaRestOptions()),
+            writeStage: (uid, slot) => writeGoogleStage(db, uid, slot, alphaRestOptions()),
+            issueNonce: async (body) => (await post("/alpha/proof-nonce", body)).nonce,
+            activate: (proof) => post("/alpha/activate-google", { ...proof, credential: freshCredential })
+          });
+        } finally {
+          salt.fill(0);
+        }
+      }
       setAlphaKeyringGeneration((value) => value + 1);
       await registerAlphaRecipient(sessionUser, "google");
     } catch (error) {

@@ -14,6 +14,7 @@ import { initialIdentityClaim } from "./alpha-identity-claim.js";
 import { registerRecipient } from "./alpha-recipient-registration.js";
 import { deliverChannelKey } from "./alpha-deliver-channel.js";
 import { transitionChannelAuthority } from "./alpha-channel-transition.js";
+import { activateGoogleStage } from "./alpha-google-activation.js";
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const FIREBASE_SERVER_SCOPES = [
@@ -628,6 +629,31 @@ function sessionReaders(env) {
   };
 }
 
+async function readGoogleProofSource(account, uid) {
+  const docName = (collection, id) => `${databasePath(account)}/documents/${collection}/${id}`;
+  const existing = await readFirestoreDoc(account, "crypto-users", uid);
+  if (existing) {
+    if (!existing.updateTime || existing.fields?.userId?.stringValue !== uid ||
+        !existing.fields?.keySlots?.mapValue?.fields?.google?.mapValue?.fields?.proofPublicKey?.mapValue) throw new Error();
+    return { document: existing, checks: [{ verify: docName("crypto-users", uid), currentDocument: { updateTime: existing.updateTime } }] };
+  }
+  const [stage, activation] = await Promise.all([
+    readFirestoreDoc(account, "crypto-google-staging", uid, ["userId", "proofPublicKey"]),
+    readFirestoreDoc(account, "crypto-google-activations", uid)
+  ]);
+  if (!stage?.updateTime || stage.fields?.userId?.stringValue !== uid || !stage.fields?.proofPublicKey?.mapValue ||
+      !activation?.updateTime || activation.fields?.userId?.stringValue !== uid ||
+      activation.fields?.stagedUpdateTime?.timestampValue !== stage.updateTime) throw new Error();
+  return {
+    document: { updateTime: stage.updateTime, fields: { userId: stage.fields.userId,
+      keySlots: { mapValue: { fields: { google: { mapValue: { fields: { proofPublicKey: stage.fields.proofPublicKey } } } } } } } },
+    checks: [
+      { verify: docName("crypto-google-staging", uid), currentDocument: { updateTime: stage.updateTime } },
+      { verify: docName("crypto-google-activations", uid), currentDocument: { updateTime: activation.updateTime } }
+    ]
+  };
+}
+
 export async function requireWorkerActiveSession(request, env) {
   return requireWorkerSession(request, { verifyIdToken: verifyFirebaseIdTokenClaims, ...sessionReaders(env) });
 }
@@ -1235,6 +1261,62 @@ export default {
       }
     }
 
+    if (url.pathname === "/alpha/activate-google") {
+      const headers = { ...getCorsHeaders(request), "Cache-Control": "no-store" };
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
+      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, headers);
+      if (env.ALPHA_PROVISION_ENABLED !== "true" || env.ALPHA_KEY_RELEASE_ENABLED !== "true") {
+        return json({ error: "Alpha activation unavailable" }, 503, headers);
+      }
+      try {
+        const identity = await requireWorkerActiveSession(request, env);
+        const reader = request.body?.getReader();
+        if (!reader) throw new Error();
+        const chunks = [];
+        let length = 0;
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          length += value.byteLength;
+          if (length > 16384) { await reader.cancel(); throw new Error(); }
+          chunks.push(value);
+        }
+        const bytes = new Uint8Array(length);
+        let offset = 0;
+        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+        const body = JSON.parse(new TextDecoder().decode(bytes));
+        if (!body || typeof body !== "object" || Array.isArray(body) ||
+            Object.keys(body).sort().join(",") !== "credential,nonce,signature") throw new Error();
+        const rate = env.PRESENCE.get(env.PRESENCE.idFromName(`alpha-key-rate:${identity.uid}`));
+        if (await rate.consumeAlphaKeyAttempt() !== true) throw new Error();
+        const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
+        const docName = (collection, id) => `${databasePath(account)}/documents/${collection}/${id}`;
+        const read = (collection, id, mask) => readFirestoreDoc(account, collection, id, mask);
+        const [profile, session] = await Promise.all([
+          read("users", identity.uid), read(`users/${identity.uid}/loginSessions`, identity.sessionId)
+        ]);
+        if (!profile?.updateTime || profile.fields?.banned?.booleanValue === true || !session?.updateTime ||
+            session.fields?.uid?.stringValue !== identity.uid || session.fields?.sessionId?.stringValue !== identity.sessionId ||
+            session.fields?.status?.stringValue !== "active" ||
+            (session.fields?.revoked && session.fields.revoked.booleanValue !== false)) throw new Error();
+        const nonceStore = env.PRESENCE.get(env.PRESENCE.idFromName(`alpha-proof:${identity.uid}`));
+        await activateGoogleStage({ uid: identity.uid, sessionId: identity.sessionId, ...body }, {
+          readStage: (uid) => read("crypto-google-staging", uid, ["userId", "proofPublicKey"]),
+          readReservation: (uid) => read("crypto-google-salts", uid, ["userId"]),
+          verifyGoogle: async (uid, credential) => (await verifyFreshGoogleFirebaseCredential(credential, { projectId: FIREBASE_PROJECT_ID })).uid === uid,
+          consumeNonce: (input) => nonceStore.consumeAlphaProofNonce(input),
+          sessionChecks: [
+            { verify: docName("users", identity.uid), currentDocument: { updateTime: profile.updateTime } },
+            { verify: docName(`users/${identity.uid}/loginSessions`, identity.sessionId), currentDocument: { updateTime: session.updateTime } }
+          ],
+          documentName: docName, commit: (writes) => commitFirestoreWrites(account, writes)
+        });
+        return json({ ok: true }, 200, headers);
+      } catch {
+        return json({ error: "Request denied" }, 403, headers);
+      }
+    }
+
     if (url.pathname === "/alpha/register-recipient") {
       const headers = { ...getCorsHeaders(request), "Cache-Control": "no-store" };
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
@@ -1298,10 +1380,12 @@ export default {
                 { verify: docName("crypto-password-activations", identity.uid), currentDocument: { updateTime: activation.updateTime } }
               ];
             }
-            return [await verifySavedSlotProof({ ...input, sessionId: identity.sessionId }, {
-              readUser: (uid) => read("crypto-users", uid),
+            const source = await readGoogleProofSource(account, identity.uid);
+            await verifySavedSlotProof({ ...input, sessionId: identity.sessionId }, {
+              readUser: async () => source.document,
               consumeNonce: (value) => nonceStore.consumeAlphaProofNonce(value), documentName: docName
-            })];
+            });
+            return source.checks;
           }
         });
         return json({ ok: true }, 200, headers);
@@ -1372,8 +1456,10 @@ export default {
             { verify: docName("crypto-password-activations", identity.uid), currentDocument: { updateTime: activation.updateTime } }
           ];
         } else {
-          proofChecks = [await verifySavedSlotProof(input, { readUser: (uid) => read("crypto-users", uid),
-            consumeNonce: (value) => nonceStore.consumeAlphaProofNonce(value), documentName: docName })];
+          const source = await readGoogleProofSource(account, identity.uid);
+          await verifySavedSlotProof(input, { readUser: async () => source.document,
+            consumeNonce: (value) => nonceStore.consumeAlphaProofNonce(value), documentName: docName });
+          proofChecks = source.checks;
         }
         masterKey = Uint8Array.from(atob(env.ALPHA_CHANNEL_MASTER_KEY || ""), (character) => character.charCodeAt(0));
         const escrowPublicKey = JSON.parse(env.ALPHA_ESCROW_PUBLIC_KEY || "null");
@@ -1550,12 +1636,18 @@ export default {
         if (!body || typeof body !== "object" || Array.isArray(body) ||
             Object.keys(body).some((name) => !["action", "requestDigest", "slotType"].includes(name)) ||
             !["password", "google"].includes(body.slotType) ||
-            !["grant-channel", "update-slot", "rotate-channel", "activate-password", "register-recipient", "create-channel"].includes(body.action) ||
-            (body.action === "activate-password" && body.slotType !== "password")) throw new Error();
+            !["grant-channel", "update-slot", "rotate-channel", "activate-password", "activate-google", "register-recipient", "create-channel"].includes(body.action) ||
+            (body.action === "activate-password" && body.slotType !== "password") ||
+            (body.action === "activate-google" && body.slotType !== "google")) throw new Error();
         const rate = env.PRESENCE.get(env.PRESENCE.idFromName(`alpha-key-rate:${identity.uid}`));
         if (await rate.consumeAlphaKeyAttempt() !== true) throw new Error();
         const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
-        if (body.action === "activate-password" || (["register-recipient", "create-channel"].includes(body.action) && body.slotType === "password")) {
+        if (body.action === "activate-google") {
+          const stage = await readFirestoreDoc(account, "crypto-google-staging", identity.uid, ["userId", "proofPublicKey"]);
+          if (!stage?.updateTime || stage.fields?.userId?.stringValue !== identity.uid ||
+              !stage.fields?.proofPublicKey?.mapValue ||
+              body.requestDigest !== await sha256Hex(JSON.stringify(["quadchat-google-activation-v1", identity.uid, stage.updateTime]))) throw new Error();
+        } else if (body.action === "activate-password" || (["register-recipient", "create-channel"].includes(body.action) && body.slotType === "password")) {
           const stage = await readFirestoreDoc(account, "crypto-password-staging", identity.uid, ["userId", "proofPublicKey"]);
           if (!stage?.updateTime || stage.fields?.userId?.stringValue !== identity.uid ||
               !stage.fields?.proofPublicKey?.mapValue) throw new Error();
@@ -1566,6 +1658,8 @@ export default {
             if (activation?.fields?.userId?.stringValue !== identity.uid ||
                 activation.fields?.stagedUpdateTime?.timestampValue !== stage.updateTime) throw new Error();
           }
+        } else if (["register-recipient", "create-channel"].includes(body.action) && body.slotType === "google") {
+          await readGoogleProofSource(account, identity.uid);
         } else {
           const document = await readFirestoreDoc(account, "crypto-users", identity.uid);
           if (document?.fields?.userId?.stringValue !== identity.uid ||
