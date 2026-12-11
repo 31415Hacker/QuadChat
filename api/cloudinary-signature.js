@@ -177,7 +177,12 @@ export async function handleCloudinarySignature(req, res, { auth, store }) {
     }
 
     const timestamp = Math.floor(Date.now() / 1000);
-    const params = { timestamp, type: "authenticated", upload_preset: uploadPreset };
+    // Encrypted ciphertext is uploaded as a raw asset. Upload presets are bound
+    // to a resource type (usually image/video), so reusing the app's preset for
+    // raw uploads is rejected by Cloudinary. Signed requests do not need a preset.
+    const params = body.kind === "encrypted"
+      ? { timestamp, type: "authenticated" }
+      : { timestamp, type: "authenticated", upload_preset: uploadPreset };
     let intentId;
     if (body.workerVerified === true && body.kind !== "profile") {
       intentId = crypto.randomUUID();
@@ -197,7 +202,7 @@ export async function handleCloudinarySignature(req, res, { auth, store }) {
 
     return res
       .status(200)
-      .json({ signature, timestamp, apiKey, cloudName, uploadPreset, type: "authenticated",
+      .json({ signature, timestamp, apiKey, cloudName, uploadPreset: params.upload_preset, type: "authenticated",
         ...(intentId ? { intentId, publicId: params.public_id, overwrite: false } : {}) });
   } catch (err) {
     return res.status(err.status === 401 ? 401 : 500).json({

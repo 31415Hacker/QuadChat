@@ -32,7 +32,7 @@ export async function uploadToCloudinary(file, kind = "message", { workerVerifie
 
   const formData = new FormData();
   formData.append("file", file);
-  formData.append("upload_preset", uploadPreset);
+  if (uploadPreset) formData.append("upload_preset", uploadPreset);
   formData.append("cloud_name", cloudName);
   formData.append("api_key", apiKey);
   formData.append("timestamp", String(timestamp));

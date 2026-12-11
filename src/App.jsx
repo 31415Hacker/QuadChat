@@ -3911,8 +3911,11 @@ export default function App() {
         await sendAlphaMedia([new File([blob], "Voice message.webm", { type: "audio/webm" })], {
           voice: true, duration
         });
-      } catch {
-        setError("Could not send the encrypted recording. No plaintext was uploaded.");
+      } catch (error) {
+        console.error("[alpha-media] recording send failed", error?.status || "", error?.message || "");
+        const detail = Number.isInteger(error?.status) && typeof error?.message === "string"
+          ? error.message.replace(/[^\x20-\x7E]/g, " ").slice(0, 160) : "";
+        setError(`Could not send the encrypted recording${detail ? `: ${detail}` : ""}. No plaintext was uploaded.`);
       } finally {
         setIsSending(false);
       }
@@ -4465,8 +4468,11 @@ export default function App() {
           setPendingFiles([]);
           setMessage("");
           setReplyTo(null);
-        } catch {
-          setError("Could not send encrypted attachments. No plaintext was uploaded.");
+        } catch (error) {
+          console.error("[alpha-media] attachment send failed", error?.status || "", error?.message || "");
+          const detail = Number.isInteger(error?.status) && typeof error?.message === "string"
+            ? error.message.replace(/[^\x20-\x7E]/g, " ").slice(0, 160) : "";
+          setError(`Could not send encrypted attachments${detail ? `: ${detail}` : ""}. No plaintext was uploaded.`);
         } finally {
           setIsSending(false);
         }

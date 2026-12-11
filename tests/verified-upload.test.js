@@ -94,6 +94,11 @@ test("encrypted uploads accept only anonymous ciphertext metadata and account fo
   const signed = response();
   await handleCloudinarySignature(request, signed, { auth, store });
   assert.equal(signed.code, 200);
+  // Raw ciphertext uploads must not reuse the image/video upload preset.
+  assert.equal(signed.body.uploadPreset, undefined);
+  const expected = crypto.createHash("sha1")
+    .update(`timestamp=${signed.body.timestamp}&type=authenticatedsecret`).digest("hex");
+  assert.equal(signed.body.signature, expected);
   for (const bad of [
     { fileName: "secret-photo.png" }, { fileType: "image/png" },
     { fileSize: request.body.fileSize + 1 }, { workerVerified: true }
