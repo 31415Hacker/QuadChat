@@ -89,6 +89,7 @@ import { supportsSlotProof } from "./crypto/slot-proof.js";
 import { loadChannelDelivery, loadMemberChannelKey, loadStagedGoogleSlot, loadStagedPasswordSlot, loadUserSlots,
   readGoogleStage, readPasswordStage, writeGoogleStage, writePasswordStage } from "./crypto/firestore.js";
 import { fromBase64 } from "./crypto/primitives.js";
+import { clearGoogleSessionRecovery, readGoogleSessionRecovery, saveGoogleSessionRecovery } from "./crypto/google-session-recovery.js";
 import { recoveryStep } from "./crypto/recovery-diagnostics.js";
 import { automaticPasswordRecovery } from "./crypto/automatic-password-recovery.js";
 import { writeAlphaTextMessage } from "./crypto/alpha-message.js";
@@ -206,6 +207,7 @@ export default function App() {
   const authFlowRef = useRef(false);
   const syncAuthRef = useRef(() => {});
   const alphaKeyringRef = useRef(null);
+  const restoredGoogleSessionRef = useRef(null);
   const [alphaKeyringGeneration, setAlphaKeyringGeneration] = useState(0);
   const getAlphaChannelKey = useCallback((channel, version) => alphaKeyringRef.current.getChannelKey(channel, version), []);
   if (!alphaKeyringRef.current) {
@@ -1037,7 +1039,11 @@ export default function App() {
       // A delayed callback for the previous Firebase identity must not cancel
       // validation already underway for the current one.
       if (!active || authFlowRef.current || auth.currentUser !== firebaseUser) return;
-      if (!firebaseUser) alphaKeyringRef.current.clear();
+      if (!firebaseUser) {
+        alphaKeyringRef.current.clear();
+        clearGoogleSessionRecovery(window.sessionStorage);
+        restoredGoogleSessionRef.current = null;
+      }
       const run = ++generation;
       if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
       if (firebaseUser) {
@@ -1058,6 +1064,34 @@ export default function App() {
           clearSessionUserId();
           await signOutOfFirebase(auth);
           return;
+        }
+      }
+      if (!active || run !== generation || authFlowRef.current || auth.currentUser !== firebaseUser) return;
+      if (firebaseUser && import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY === "true") {
+        let key;
+        try {
+          const sessionId = (await firebaseUser.getIdTokenResult()).claims.sessionId;
+          if (!active || run !== generation || authFlowRef.current || auth.currentUser !== firebaseUser) return;
+          if (restoredGoogleSessionRef.current !== sessionId) {
+            key = readGoogleSessionRecovery(window.sessionStorage, firebaseUser.uid, sessionId);
+            if (key) {
+              await alphaKeyringRef.current.unlockGoogle(firebaseUser.uid, key);
+              if (!active || run !== generation || authFlowRef.current || auth.currentUser !== firebaseUser) {
+                alphaKeyringRef.current.clear();
+                return;
+              }
+              await registerAlphaRecipient(firebaseUser, "google");
+              if (!active || run !== generation || authFlowRef.current || auth.currentUser !== firebaseUser) return;
+              restoredGoogleSessionRef.current = sessionId;
+              setAlphaKeyringGeneration((value) => value + 1);
+            }
+          }
+        } catch {
+          if (!active || run !== generation || authFlowRef.current || auth.currentUser !== firebaseUser) return;
+          alphaKeyringRef.current.clear();
+          setError("Signed in, but encrypted-key recovery is unavailable.");
+        } finally {
+          key?.fill(0);
         }
       }
       if (!active || run !== generation || authFlowRef.current || auth.currentUser !== firebaseUser) return;
@@ -2383,6 +2417,9 @@ export default function App() {
       }
       setAlphaKeyringGeneration((value) => value + 1);
       await registerAlphaRecipient(sessionUser, "google");
+      const sessionId = (await sessionUser.getIdTokenResult()).claims.sessionId;
+      saveGoogleSessionRecovery(window.sessionStorage, sessionUser.uid, sessionId, wrappingKey);
+      restoredGoogleSessionRef.current = sessionId;
     } catch (error) {
       setError(error?.code === "alpha-crypto-unsupported"
         ? "Signed in, but this browser does not support encrypted-key recovery."
@@ -2395,6 +2432,8 @@ export default function App() {
   async function handleAuth(event) {
     event.preventDefault();
     alphaKeyringRef.current.clear();
+    clearGoogleSessionRecovery(window.sessionStorage);
+    restoredGoogleSessionRef.current = null;
     const cleanName = draftName.trim();
     const cleanEmail = email.trim();
     const cleanPassword = password.trim();
@@ -2497,6 +2536,8 @@ export default function App() {
   async function signInWithGoogle() {
     setError("");
     alphaKeyringRef.current.clear();
+    clearGoogleSessionRecovery(window.sessionStorage);
+    restoredGoogleSessionRef.current = null;
 
     authFlowRef.current = true;
     try {
@@ -2761,6 +2802,8 @@ export default function App() {
     try {
       await signOutCurrentSession(user, () => signOutOfFirebase(auth));
       alphaKeyringRef.current.clear();
+      clearGoogleSessionRecovery(window.sessionStorage);
+      restoredGoogleSessionRef.current = null;
       clearSessionUserId();
       setSessionUserId("");
       setMessage("");
@@ -2772,6 +2815,8 @@ export default function App() {
 
   const handleSessionSignOut = useCallback(async () => {
     alphaKeyringRef.current.clear();
+    clearGoogleSessionRecovery(window.sessionStorage);
+    restoredGoogleSessionRef.current = null;
     setIsSettingsOpen(false);
     clearSessionUserId();
     setSessionUserId("");
