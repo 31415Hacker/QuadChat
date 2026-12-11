@@ -2282,6 +2282,7 @@ export default function App() {
       const outcome = await automaticPasswordRecovery({ uid: sessionUser.uid, password: passwordValue }, {
         readActivated: (uid) => loadStagedPasswordSlot(db, uid, alphaRestOptions()),
         readSlots: (uid) => loadUserSlots(db, uid),
+        readOtherIdentity: (uid) => readGoogleStage(db, uid, alphaRestOptions()),
         unlock: (uid, password) => alphaKeyringRef.current.unlockPassword(uid, password),
         bootstrap: async (_uid, password) => { await provisionAlphaPassword(password, sessionUser); return true; }
       });

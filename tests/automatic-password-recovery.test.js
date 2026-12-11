@@ -6,7 +6,7 @@ const input = { uid: "alice", password: "fixture" };
 
 test("automatic password recovery unlocks existing or creates a missing identity", async () => {
   let bootstraps = 0, unlocks = 0;
-  const dependencies = { readActivated: async () => ({}), readSlots: async () => null,
+  const dependencies = { readActivated: async () => ({}), readSlots: async () => null, readOtherIdentity: async () => null,
     unlock: async () => { unlocks++; return true; }, bootstrap: async () => { bootstraps++; return true; } };
   assert.equal(await automaticPasswordRecovery(input, dependencies), "unlocked");
   assert.equal(unlocks, 1);
@@ -18,11 +18,13 @@ test("automatic password recovery unlocks existing or creates a missing identity
 
 test("automatic password recovery never replaces keys on denied reads, wrong password, or existing slots", async () => {
   let bootstraps = 0;
-  const base = { readActivated: async () => null, readSlots: async () => null,
+  const base = { readActivated: async () => null, readSlots: async () => null, readOtherIdentity: async () => null,
     unlock: async () => false, bootstrap: async () => { bootstraps++; return true; } };
   await assert.rejects(automaticPasswordRecovery(input, { ...base, readActivated: async () => { throw new Error("offline"); } }));
   await assert.rejects(automaticPasswordRecovery(input, { ...base, readSlots: async () => { throw new Error("denied"); } }));
   await assert.rejects(automaticPasswordRecovery(input, { ...base, readSlots: async () => ({ google: {} }) }));
+  await assert.rejects(automaticPasswordRecovery(input, { ...base, readOtherIdentity: async () => ({ slot: {} }) }));
+  await assert.rejects(automaticPasswordRecovery(input, { ...base, readOtherIdentity: async () => { throw new Error("offline"); } }));
   await assert.rejects(automaticPasswordRecovery(input, { ...base, readActivated: async () => ({}) }));
   assert.equal(bootstraps, 0);
 });
