@@ -94,6 +94,7 @@ import { recoveryStep } from "./crypto/recovery-diagnostics.js";
 import { automaticPasswordRecovery } from "./crypto/automatic-password-recovery.js";
 import { readAlphaTextMessage, writeAlphaTextMessage } from "./crypto/alpha-message.js";
 import { decodeAlphaAnnouncement, encodeAlphaAnnouncement, isAlphaCommand, resolveAlphaCommand } from "./crypto/alpha-command.js";
+import { decodeAlphaReply, encodeAlphaReply } from "./crypto/alpha-reply.js";
 import { signOutCurrentSession } from "./utils/accountSessions.js";
 import { bootstrapFreshSession, isTransientSessionError, validateSessionUser } from "./utils/sessionBootstrap.js";
 import {
@@ -4134,9 +4135,10 @@ export default function App() {
           encrypted: item.encrypted }, { getChannelKey: getAlphaChannelKey })
         : (typeof item.text === "string" ? item.text : "");
       if (activeChannelRef.current !== activeChannel) return;
-      const decoded = decodeAlphaAnnouncement(value, true);
+      const reply = decodeAlphaReply(value);
+      const decoded = decodeAlphaAnnouncement(reply.text, true);
       setEditingMessage({ id: item.id, text: decoded.text, userId: item.userId, channelId: activeChannel,
-        encrypted: item.encrypted || null, adminAnnouncement: decoded.adminCommand });
+        encrypted: item.encrypted || null, adminAnnouncement: decoded.adminCommand, replyTo: reply.replyTo });
       setMessage(decoded.text);
       setTimeout(() => composerInputRef.current?.focus(), 0);
     } catch {
@@ -4334,7 +4336,8 @@ export default function App() {
           const ref = doc(messagesRef(activeChannel), editingMessage.id);
           await writeAlphaTextMessage({
             channelId: activeChannel, messageId: editingMessage.id, userId: editingMessage.userId,
-            text: editingMessage.adminAnnouncement ? encodeAlphaAnnouncement(text) : text
+            text: editingMessage.replyTo ? encodeAlphaReply(text, editingMessage.replyTo) :
+              editingMessage.adminAnnouncement ? encodeAlphaAnnouncement(text) : text
           }, {
             readCurrentVersion: async (channel) => {
               const snapshot = await getDocFromServer(doc(db, "crypto-channel-keys", channel));
@@ -4363,8 +4366,8 @@ export default function App() {
         }
         return;
       }
-      if (pendingFiles.length || replyTo || isRecording || isRecordingPaused) {
-        setError("Attachments, replies, and recordings are unavailable in encrypted alpha mode.");
+      if (pendingFiles.length || isRecording || isRecordingPaused) {
+        setError("Attachments and recordings are unavailable in encrypted alpha mode.");
         return;
       }
       if (isJinxMuted || (!isCurrentUserAdmin && isProfileMuted(currentProfile))) {
@@ -4373,6 +4376,10 @@ export default function App() {
       }
       const input = message.trim();
       if (!input || !sessionUserId || !user || isSending) return;
+      if (replyTo && isAlphaCommand(input)) {
+        setError("Send commands without a reply.");
+        return;
+      }
       if (activeChannel === "updates" && !isCurrentUserDeveloper) {
         setError("Only developers can post in Updates.");
         return;
@@ -4386,7 +4393,8 @@ export default function App() {
         if (command.handled) return;
         actionCompleted = command.actionCompleted;
         if (actionCompleted) setMessage("");
-        const text = actionCompleted ? encodeAlphaAnnouncement(command.text) : command.text;
+        const text = replyTo ? encodeAlphaReply(command.text, replyTo) :
+          actionCompleted ? encodeAlphaAnnouncement(command.text) : command.text;
         await writeAlphaTextMessage({ channelId: activeChannel, messageId: ref.id, userId: sessionUserId, text }, {
           readCurrentVersion: async (channel) => {
             const channelRef = doc(db, "crypto-channel-keys", channel);
@@ -4423,6 +4431,7 @@ export default function App() {
           writeEncrypted: (payload) => setDoc(ref, { ...payload, createdAt: serverTimestamp() })
         });
         setMessage("");
+        setReplyTo(null);
       } catch {
         setError(actionCompleted && isAlphaCommand(input)
           ? "The command completed, but its encrypted announcement could not be sent. Check the result before retrying."

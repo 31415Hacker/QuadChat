@@ -31,26 +31,41 @@ import {
 import { formatDuration } from "../utils/format.js";
 import { readAlphaTextMessage } from "../crypto/alpha-message.js";
 import { decodeAlphaAnnouncement } from "../crypto/alpha-command.js";
+import { decodeAlphaReply } from "../crypto/alpha-reply.js";
 
 const REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 const MESSAGE_TEXT_CHUNK_SIZE = 300;
 
-function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, profiles, sessionUserId, knownNames }) {
+function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, profiles, sessionUserId, knownNames, onJumpToMessage }) {
   const [text, setText] = useState(null);
   useEffect(() => {
     let cancelled = false;
     setText(null);
     readAlphaTextMessage({ channelId, messageId: item.id, userId: item.userId, encrypted: item.encrypted }, { getChannelKey })
-      .then((value) => { if (!cancelled) setText(value); })
+      .then((value) => { if (!cancelled) setText(decodeAlphaReply(value)); })
       .catch(() => { if (!cancelled) setText(null); });
     return () => { cancelled = true; };
   }, [channelId, item.id, item.userId, item.encrypted, getChannelKey, keyringGeneration]);
   const sender = profiles[item.userId];
   const privileged = sender?.isAdmin === true || sender?.isDeveloper === true ||
     isAdminEmail(sender?.email || "") || isDeveloperEmail(sender?.email || "");
-  const decoded = decodeAlphaAnnouncement(text, privileged);
-  return <div className="message-text"><p>{text === null ? "Encrypted message unavailable." :
-    renderMessageText(decoded.text, profiles, decoded.adminCommand, sessionUserId, null, knownNames)}</p></div>;
+  const decoded = decodeAlphaAnnouncement(text?.text, privileged);
+  const reply = text?.replyTo;
+  return <>
+    {reply ? <div className="reply-card" role="button" tabIndex={0}
+      onClick={() => onJumpToMessage(reply)}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        onJumpToMessage(reply);
+      }}
+      title={`Jump to ${reply.senderName || "the original"}'s message`}>
+      <strong>{reply.senderName || "Unknown"}</strong>
+      <span className="reply-card-preview"><span>{reply.text || "Message unavailable"}</span></span>
+    </div> : null}
+    <div className="message-text"><p>{text === null ? "Encrypted message unavailable." :
+      renderMessageText(decoded.text, profiles, decoded.adminCommand, sessionUserId, null, knownNames)}</p></div>
+  </>;
 }
 
 const MessageItem = memo(function MessageItem({
@@ -81,6 +96,7 @@ const MessageItem = memo(function MessageItem({
 }) {
   const [showReactions, setShowReactions] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
+  const [replyError, setReplyError] = useState(false);
   const [visibleTextLength, setVisibleTextLength] = useState(MESSAGE_TEXT_CHUNK_SIZE);
   const reactionPickerRef = useRef(null);
 
@@ -226,15 +242,25 @@ const MessageItem = memo(function MessageItem({
               <span>React</span>
             </button>
             <button
-              onClick={() => {
-                setReplyTo({
-                  id: item.id,
-                  text: getReplyPreview(item.text),
-                  userId: item.userId,
-                  senderName,
-                  ...getReplyTarget(item)
-                });
+              onClick={async () => {
                 setOpenMessageMenuId("");
+                setReplyError(false);
+                try {
+                  const value = item.encrypted
+                    ? decodeAlphaReply(await readAlphaTextMessage({ channelId, messageId: item.id,
+                      userId: item.userId, encrypted: item.encrypted }, { getChannelKey })).text
+                    : item.text;
+                  const decoded = decodeAlphaAnnouncement(value, true);
+                  setReplyTo({
+                    id: item.id,
+                    text: getReplyPreview(decoded.text),
+                    userId: item.userId,
+                    senderName: String(senderName || "Unknown").slice(0, 100),
+                    ...getReplyTarget(item)
+                  });
+                } catch {
+                  setReplyError(true);
+                }
               }}
               type="button"
             >
@@ -306,6 +332,7 @@ const MessageItem = memo(function MessageItem({
           </div>
         ) : null}
       </div>
+      {replyError ? <div className="error-banner inline-error" role="status">Could not unlock this message to reply.</div> : null}
       {item.replyTo && typeof item.replyTo === "object" ? (
         <div
           className="reply-card"
@@ -435,7 +462,7 @@ const MessageItem = memo(function MessageItem({
       ) : item.encrypted ? (
         <EncryptedMessage key={JSON.stringify([channelId, item.id, item.userId, item.encrypted.keyVersion, item.encrypted.iv, item.encrypted.ciphertext, keyringGeneration])}
           item={item} channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration}
-          profiles={profiles} sessionUserId={sessionUserId} knownNames={knownNames} />
+          profiles={profiles} sessionUserId={sessionUserId} knownNames={knownNames} onJumpToMessage={onJumpToMessage} />
       ) : item.type === "game_session_card" ? (
         <GameSessionCard data={item} sessionUserId={sessionUserId} sessionUserName={activeName} onRsvp={(status, customText) => handleRsvp(item.id, status, customText)} onJoinGroupCall={joinGroupCall} />
       ) : item.type === "poll" ? (
