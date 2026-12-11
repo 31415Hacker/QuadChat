@@ -39,7 +39,45 @@ import { fetchAlphaCiphertext, openAlphaAttachment, safeAlphaMediaType, validate
 const REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 const MESSAGE_TEXT_CHUNK_SIZE = 300;
 
-function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGeneration, voice }) {
+function attachmentContext(channelId, attachment) {
+  return { channelId, keyVersion: attachment?.manifest?.keyVersion, cloudName: import.meta.env.VITE_CLOUDINARY_CLOUD_NAME };
+}
+
+function ciphertextSize(manifest) {
+  return manifest.size + manifest.chunks.length * 16;
+}
+
+async function decryptAttachment(attachment, { channelId, getChannelKey }) {
+  const context = attachmentContext(channelId, attachment);
+  validateAlphaAttachment(attachment, context);
+  const key = await getChannelKey(channelId, attachment.manifest.keyVersion);
+  if (!key) throw new Error("Encrypted channel key unavailable.");
+  const blob = await openAlphaAttachment(attachment, key, context, (location) =>
+    fetchAlphaCiphertext(location, ciphertextSize(attachment.manifest)));
+  return new Blob([blob], { type: safeAlphaMediaType(attachment.type) });
+}
+
+function saveBlob(blob, name) {
+  const safeName = String(name || "attachment").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 120) || "attachment";
+  const href = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = href;
+  anchor.download = safeName;
+  anchor.rel = "noreferrer";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 0);
+}
+
+async function downloadEncryptedAttachments(attachments, { channelId, getChannelKey }) {
+  if (!Array.isArray(attachments) || !attachments.length) throw new Error("No encrypted attachments.");
+  for (const attachment of attachments) {
+    saveBlob(await decryptAttachment(attachment, { channelId, getChannelKey }), attachment.name);
+  }
+}
+
+function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGeneration, voice, onPreviewFile }) {
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -56,23 +94,23 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
     };
   }, [attachment, channelId, keyringGeneration]);
 
+  const type = safeAlphaMediaType(attachment?.type);
+  const kind = getFileKind({ name: attachment?.name, type });
+
   async function open() {
     const generation = generationRef.current;
     setBusy(true);
     setError(false);
     try {
-      const manifest = attachment.manifest;
-      const context = { channelId, keyVersion: manifest?.keyVersion, cloudName: import.meta.env.VITE_CLOUDINARY_CLOUD_NAME };
-      validateAlphaAttachment(attachment, context);
-      const key = await getChannelKey(channelId, manifest.keyVersion);
-      const blob = await openAlphaAttachment(attachment, key, context, (location) =>
-        fetchAlphaCiphertext(location, manifest.size + manifest.chunks.length * 16));
+      const safeBlob = await decryptAttachment(attachment, { channelId, getChannelKey });
       if (generationRef.current !== generation) return;
-      const safeBlob = new Blob([blob], { type: safeAlphaMediaType(attachment.type) });
       const next = URL.createObjectURL(safeBlob);
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
       urlRef.current = next;
       setUrl(next);
+      if (!voice && (kind === "image" || kind === "text" || kind === "document")) {
+        onPreviewFile?.({ url: next, name: attachment?.name, type });
+      }
     } catch {
       if (generationRef.current === generation) setError(true);
     } finally {
@@ -80,31 +118,40 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
     }
   }
 
-  const type = safeAlphaMediaType(attachment?.type);
   if (url && (voice || type.startsWith("audio/"))) return <AudioPlayer src={url} type={type} />;
+  if (url && kind === "image") return <button className="message-image-link message-preview-button" type="button"
+    onClick={() => onPreviewFile?.({ url, name: attachment?.name, type })}>
+    <img src={url} alt={attachment?.name} />
+  </button>;
+  if (url && type.startsWith("video/")) return <video className="message-video" controls src={url} />;
+  if (url) return <button className={`message-file-link${kind === "document" ? " message-document-preview" : ""}`}
+    type="button" onClick={() => onPreviewFile?.({ url, name: attachment?.name, type })}>
+    <FileText size={18} aria-hidden="true" /><span>{attachment?.name}</span>
+  </button>;
   return <div className="message-attachments">
-    {url && type.startsWith("image/") ? <img className="message-image-link" src={url} alt={attachment.name} /> : null}
-    {url && type.startsWith("video/") ? <video className="message-video" controls src={url} /> : null}
-    {url ? <a className="message-file-link" href={url} download={attachment.name}>
-      <Download size={18} aria-hidden="true" /><span>Download {attachment.name}</span>
-    </a> : <button className="message-file-link" type="button" onClick={open} disabled={busy}>
+    <button className="message-file-link" type="button" onClick={open} disabled={busy}>
       {busy ? <LoaderCircle size={18} aria-hidden="true" /> : <FileText size={18} aria-hidden="true" />}
       <span>{busy ? "Decrypting…" : voice ? "Load voice message" : `Open ${attachment?.name || "attachment"}`}</span>
-    </button>}
+    </button>
     {error ? <span role="status">Could not decrypt attachment.</span> : null}
   </div>;
 }
 
-function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, profiles, sessionUserId, knownNames, onJumpToMessage }) {
+function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, profiles, sessionUserId, knownNames, onJumpToMessage, onPreviewFile, onMedia }) {
   const [text, setText] = useState(null);
+  const onMediaRef = useRef(onMedia);
+  onMediaRef.current = onMedia;
   useEffect(() => {
     let cancelled = false;
     setText(null);
+    onMediaRef.current?.(null);
     readAlphaTextMessage({ channelId, messageId: item.id, userId: item.userId, encrypted: item.encrypted }, { getChannelKey })
       .then((value) => {
         const media = decodeAlphaMediaMessage(value);
         const reply = media?.replyTo ? decodeAlphaReply(encodeAlphaReply("reply", media.replyTo)).replyTo : null;
-        if (!cancelled) setText(media ? { ...media, replyTo: reply } : decodeAlphaReply(value));
+        if (cancelled) return;
+        setText(media ? { ...media, replyTo: reply } : decodeAlphaReply(value));
+        onMediaRef.current?.(media?.attachments?.length ? media.attachments : null);
       })
       .catch(() => { if (!cancelled) setText(null); });
     return () => { cancelled = true; };
@@ -127,7 +174,8 @@ function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, p
       <span className="reply-card-preview"><span>{reply.text || "Message unavailable"}</span></span>
     </div> : null}
     {text?.attachments?.map((attachment, index) => <EncryptedAttachment key={index} attachment={attachment}
-      channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration} voice={text.voice} />)}
+      channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration} voice={text.voice}
+      onPreviewFile={onPreviewFile} />)}
     {text === null || decoded.text ? <div className="message-text"><p>{text === null ? "Encrypted message unavailable." :
       renderMessageText(decoded.text, profiles, decoded.adminCommand, sessionUserId, null, knownNames)}</p></div> : null}
   </>;
@@ -162,8 +210,25 @@ const MessageItem = memo(function MessageItem({
   const [showReactions, setShowReactions] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [replyError, setReplyError] = useState(false);
+  const [downloadError, setDownloadError] = useState(false);
+  const [encryptedAttachments, setEncryptedAttachments] = useState(null);
   const [visibleTextLength, setVisibleTextLength] = useState(MESSAGE_TEXT_CHUNK_SIZE);
   const reactionPickerRef = useRef(null);
+
+  useEffect(() => {
+    setEncryptedAttachments(null);
+    setDownloadError(false);
+  }, [item.id, keyringGeneration]);
+
+  async function downloadAttachments() {
+    setOpenMessageMenuId("");
+    setDownloadError(false);
+    try {
+      await downloadEncryptedAttachments(encryptedAttachments, { channelId, getChannelKey });
+    } catch {
+      setDownloadError(true);
+    }
+  }
 
   useEffect(() => {
     if (!showReactions) return undefined;
@@ -344,6 +409,15 @@ const MessageItem = memo(function MessageItem({
                 <span>Message info</span>
               </button>
             ) : null}
+            {item.encrypted && encryptedAttachments?.length ? (
+              <button
+                onClick={downloadAttachments}
+                type="button"
+              >
+                <Download size={16} />
+                <span>Download</span>
+              </button>
+            ) : null}
             {isCurrentUserAdmin ? (
               <button
                 onClick={() => {
@@ -398,6 +472,7 @@ const MessageItem = memo(function MessageItem({
         ) : null}
       </div>
       {replyError ? <div className="error-banner inline-error" role="status">Could not unlock this message to reply.</div> : null}
+      {downloadError ? <div className="error-banner inline-error" role="status">Could not download this attachment.</div> : null}
       {item.replyTo && typeof item.replyTo === "object" ? (
         <div
           className="reply-card"
@@ -527,7 +602,8 @@ const MessageItem = memo(function MessageItem({
       ) : item.encrypted ? (
         <EncryptedMessage key={JSON.stringify([channelId, item.id, item.userId, item.encrypted.keyVersion, item.encrypted.iv, item.encrypted.ciphertext, keyringGeneration])}
           item={item} channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration}
-          profiles={profiles} sessionUserId={sessionUserId} knownNames={knownNames} onJumpToMessage={onJumpToMessage} />
+          profiles={profiles} sessionUserId={sessionUserId} knownNames={knownNames} onJumpToMessage={onJumpToMessage}
+          onPreviewFile={onPreviewFile} onMedia={setEncryptedAttachments} />
       ) : item.type === "game_session_card" ? (
         <GameSessionCard data={item} sessionUserId={sessionUserId} sessionUserName={activeName} onRsvp={(status, customText) => handleRsvp(item.id, status, customText)} onJoinGroupCall={joinGroupCall} />
       ) : item.type === "poll" ? (

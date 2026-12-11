@@ -63,8 +63,16 @@ export function getFileKind(file) {
   return "file";
 }
 
+// Decrypted attachments are rendered from in-memory blob URLs, which safeUrl
+// intentionally rejects for message text/links. Only blob URLs created by this
+// page can resolve, so previews may use them in addition to http(s) URLs.
+function previewUrl(value) {
+  if (typeof value === "string" && value.startsWith("blob:")) return value;
+  return safeUrl(value);
+}
+
 export function getImagePreviewUrl(url) {
-  const validUrl = safeUrl(url);
+  const validUrl = previewUrl(url);
   if (!validUrl || !validUrl.includes("res.cloudinary.com/") || !validUrl.includes("/upload/")) {
     return validUrl;
   }
@@ -75,7 +83,7 @@ export default function FilePreviewModal({ file, onClose }) {
   const [text, setText] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
-  const url = safeUrl(file?.url);
+  const url = previewUrl(file?.url);
   const kind = getFileKind(file);
   const isAudio = String(file?.type || "").startsWith("audio/");
 
