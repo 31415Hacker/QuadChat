@@ -93,6 +93,7 @@ import { clearGoogleSessionRecovery, readGoogleSessionRecovery, saveGoogleSessio
 import { recoveryStep } from "./crypto/recovery-diagnostics.js";
 import { automaticPasswordRecovery } from "./crypto/automatic-password-recovery.js";
 import { writeAlphaTextMessage } from "./crypto/alpha-message.js";
+import { isAlphaCommand, resolveAlphaCommand } from "./crypto/alpha-command.js";
 import { signOutCurrentSession } from "./utils/accountSessions.js";
 import { bootstrapFreshSession, isTransientSessionError, validateSessionUser } from "./utils/sessionBootstrap.js";
 import {
@@ -3539,7 +3540,7 @@ export default function App() {
     const parts = cleanMessage.trim().split(/\s+/);
     const command = parts[0]?.toLowerCase();
 
-    if (!["?mute", "?unmute", "?mute-v", "?mute-vt", "?warn", "?unwarn", "?purge", "?admin", "?developer"].includes(command)) {
+    if (!isAlphaCommand(cleanMessage)) {
       return null;
     }
 
@@ -4304,16 +4305,16 @@ export default function App() {
     event.preventDefault();
 
     if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") {
-      if (editingMessage || pendingFiles.length || replyTo || isRecording || isRecordingPaused || message.trim().startsWith("?")) {
-        setError("Edits, attachments, replies, recordings, and commands are unavailable in encrypted alpha mode.");
+      if (editingMessage || pendingFiles.length || replyTo || isRecording || isRecordingPaused) {
+        setError("Edits, attachments, replies, and recordings are unavailable in encrypted alpha mode.");
         return;
       }
       if (isJinxMuted || (!isCurrentUserAdmin && isProfileMuted(currentProfile))) {
         setError("You cannot send messages while muted.");
         return;
       }
-      const text = message.trim();
-      if (!text || !sessionUserId || !user || isSending) return;
+      const input = message.trim();
+      if (!input || !sessionUserId || !user || isSending) return;
       if (activeChannel === "updates" && !isCurrentUserDeveloper) {
         setError("Only developers can post in Updates.");
         return;
@@ -4321,7 +4322,13 @@ export default function App() {
       const ref = doc(messagesRef(activeChannel));
       setIsSending(true);
       setError("");
+      let actionCompleted = false;
       try {
+        const command = await resolveAlphaCommand(input, runAdminCommand);
+        if (command.handled) return;
+        actionCompleted = command.actionCompleted;
+        if (actionCompleted) setMessage("");
+        const text = command.text;
         await writeAlphaTextMessage({ channelId: activeChannel, messageId: ref.id, userId: sessionUserId, text }, {
           readCurrentVersion: async (channel) => {
             const channelRef = doc(db, "crypto-channel-keys", channel);
@@ -4359,7 +4366,11 @@ export default function App() {
         });
         setMessage("");
       } catch {
-        setError(import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY === "true"
+        setError(actionCompleted && isAlphaCommand(input)
+          ? "The command completed, but its encrypted announcement could not be sent. Check the result before retrying."
+          : isAlphaCommand(input)
+          ? "The command could not be completed. Some changes may have applied; check the result before retrying."
+          : import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY === "true"
           ? "Encrypted message could not be sent. Set up or unlock encrypted keys in Settings → Security, then try again. A group channel may need an admin to initialize it. Your message was not sent as plaintext."
           : "Encrypted messaging is not fully configured. Your message was not sent as plaintext.");
       } finally {
