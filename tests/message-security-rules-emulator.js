@@ -34,6 +34,17 @@ for (const uid of ["alice", "bob", "eve"]) {
   } })).ok, true);
   assert.equal((await realtime(`login-session-access/${uid}/${sid}`, "PUT", session)).ok, true);
 }
+await fire("users/reset_admin", "PATCH", { fields: { name: str("admin"), isAdmin: { booleanValue: true } } });
+await fire(`users/reset_admin/loginSessions/${sid}`, "PATCH", { fields: {
+  uid: str("reset_admin"), sessionId: str(sid), status: str("active"), revoked: { booleanValue: false }
+} });
+await fire("settings/app", "PATCH", { fields: { jinxEnabled: { booleanValue: false } } });
+assert.equal((await fire("settings/app?updateMask.fieldPaths=keyResetInProgress", "PATCH", {
+  fields: { keyResetInProgress: { booleanValue: true } }
+}, "reset_admin")).status, 403, "client admins cannot alter the reset barrier");
+assert.equal((await fire("settings/app?updateMask.fieldPaths=jinxEnabled", "PATCH", {
+  fields: { jinxEnabled: { booleanValue: true } }
+}, "reset_admin")).ok, true, "client admins can still edit normal settings");
 const channel = "dm_alice_bob";
 await fire(`dms/${channel}`, "PATCH", { fields: { participants: { arrayValue: { values: [str("alice"), str("bob")] } } } });
 await fire("crypto-channel-keys/group", "PATCH", { fields: { channelId: str("group"), currentVersion: { integerValue: "4" } } });

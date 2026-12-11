@@ -273,7 +273,15 @@ it.each(["existing", "bootstrap", "google-first", "race"])("activates staged pas
         expect((await createPost("/alpha/create-channel", createProof)).status).toBe(403);
         const created = await nativeFetch(`${base}/crypto-channel-keys/${newChannel}/versions/1`, { headers: { Authorization: "Bearer owner" } });
         expect(created.ok).toBe(true);
-        expect((await created.json()).fields.escrow.mapValue.fields.algorithm.stringValue).toBe("RSA-OAEP-SHA256");
+        const escrow = (await created.json()).fields.escrow.mapValue.fields;
+        expect(escrow.algorithm.stringValue).toBe("RSA-OAEP-SHA256");
+        const escrowBytes = Uint8Array.from(atob(escrow.ciphertext.stringValue), (character) => character.charCodeAt(0));
+        const escrowRaw = new Uint8Array(await crypto.subtle.decrypt({
+          name: "RSA-OAEP",
+          label: new TextEncoder().encode(JSON.stringify(["quadchat-channel-escrow-v1", newChannel, 1]))
+        }, escrowPair.privateKey, escrowBytes));
+        const escrowKey = await crypto.subtle.importKey("raw", escrowRaw, "AES-GCM", false, ["decrypt"]);
+        escrowRaw.fill(0);
         expect((await createPost("/alpha/deliver-channel", { channelId: newChannel, keyVersion: 1 })).status).toBe(200);
         const encryptionKey = await ring.getChannelKey(newChannel, 1);
         const fixtureText = "encrypted integration fixture";
@@ -296,6 +304,10 @@ it.each(["existing", "bootstrap", "google-first", "race"])("activates staged pas
         expect(JSON.stringify(storedMessage).includes(fixtureText)).toBe(false);
         expect(storedMessage.fields.text).toBeUndefined();
         const envelope = storedMessage.fields.encrypted.mapValue.fields;
+        expect(await readAlphaTextMessage({ channelId: newChannel, messageId, userId: uid, encrypted: {
+          v: Number(envelope.v.integerValue), keyVersion: Number(envelope.keyVersion.integerValue),
+          iv: envelope.iv.stringValue, ciphertext: envelope.ciphertext.stringValue
+        } }, { getChannelKey: async () => escrowKey })).toBe(fixtureText);
         ring.clear();
         expect(await ring.unlockPassword(uid, "fixture-password")).toBe(true);
         expect(await readAlphaTextMessage({ channelId: newChannel, messageId, userId: uid, encrypted: {

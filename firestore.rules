@@ -519,7 +519,11 @@ service cloud.firestore {
     // App Settings
     match /settings/app {
       allow read: if true;
-      allow write: if isAdmin()
+      allow create: if isAdmin()
+        && !request.resource.data.keys().hasAny(["keyResetInProgress", "keyResetOperation"])
+        && (!("jinxEnabled" in request.resource.data) || request.resource.data.jinxEnabled is bool);
+      allow update: if isAdmin()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["keyResetInProgress", "keyResetOperation"])
         && (!("jinxEnabled" in request.resource.data) || request.resource.data.jinxEnabled is bool);
     }
 
