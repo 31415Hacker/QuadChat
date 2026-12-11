@@ -50,7 +50,7 @@ function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, p
     isAdminEmail(sender?.email || "") || isDeveloperEmail(sender?.email || "");
   const decoded = decodeAlphaAnnouncement(text, privileged);
   return <div className="message-text"><p>{text === null ? "Encrypted message unavailable." :
-    decoded.adminCommand ? renderMessageText(decoded.text, profiles, true, sessionUserId, null, knownNames) : decoded.text}</p></div>;
+    renderMessageText(decoded.text, profiles, decoded.adminCommand, sessionUserId, null, knownNames)}</p></div>;
 }
 
 const MessageItem = memo(function MessageItem({
