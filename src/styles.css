@@ -2318,6 +2318,12 @@ button.magic-link-url {
   margin-top: 7px;
 }
 
+.message-attachment-error {
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
 .message-image-link {
   border-radius: 8px;
   display: block;

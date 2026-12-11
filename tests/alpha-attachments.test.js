@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
-import { createAlphaAttachment, fetchAlphaCiphertext, openAlphaAttachment, isAlphaCiphertextUrl, safeAlphaMediaType, validateAlphaFile } from "../src/crypto/alpha-attachments.js";
+import { createAlphaAttachment, fetchAlphaCiphertext, openAlphaAttachment, isAlphaCiphertextUrl, safeAlphaMediaType, alphaMediaBlobType, validateAlphaFile } from "../src/crypto/alpha-attachments.js";
 import { MEDIA_CHUNK_SIZE } from "../src/crypto/primitives.js";
 import { encodeAlphaMediaMessage, decodeAlphaMediaMessage } from "../src/crypto/alpha-media-message.js";
 import { readAlphaTextMessage, writeAlphaTextMessage } from "../src/crypto/alpha-message.js";
@@ -71,6 +71,16 @@ test("attachment and recording manifests remain inside the encrypted message", a
 test("ciphertext fetching is bounded and active file types are not previewed", async () => {
   assert.equal(safeAlphaMediaType("text/html"), "application/octet-stream");
   assert.equal(safeAlphaMediaType("image/png"), "image/png");
+  // Media playback keeps the declared audio/video type and falls back to the
+  // file extension when the picker reports no type, so players are not handed
+  // application/octet-stream (which greys out the native play button).
+  assert.equal(alphaMediaBlobType("clip.mp4", "video/mp4"), "video/mp4");
+  assert.equal(alphaMediaBlobType("clip.mov", "video/quicktime"), "video/quicktime");
+  assert.equal(alphaMediaBlobType("clip.mkv", ""), "video/x-matroska");
+  assert.equal(alphaMediaBlobType("song.mp3", "application/octet-stream"), "audio/mpeg");
+  assert.equal(alphaMediaBlobType("page.html", "text/html"), "application/octet-stream");
+  assert.equal(alphaMediaBlobType("drawing.svg", "image/svg+xml"), "application/octet-stream");
+  assert.equal(alphaMediaBlobType("photo.png", ""), "image/png");
   assert.throws(() => validateAlphaFile(new File(["x"], "bad.svg", { type: "image/svg+xml" })));
   const blob = await fetchAlphaCiphertext(makeUrl(0), 17, async (_url, opts) => {
     assert.equal(opts.redirect, "error");

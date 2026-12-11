@@ -34,7 +34,7 @@ import { readAlphaTextMessage } from "../crypto/alpha-message.js";
 import { decodeAlphaAnnouncement } from "../crypto/alpha-command.js";
 import { decodeAlphaReply, encodeAlphaReply } from "../crypto/alpha-reply.js";
 import { decodeAlphaMediaMessage } from "../crypto/alpha-media-message.js";
-import { fetchAlphaCiphertext, openAlphaAttachment, safeAlphaMediaType, validateAlphaAttachment } from "../crypto/alpha-attachments.js";
+import { alphaMediaBlobType, fetchAlphaCiphertext, openAlphaAttachment, validateAlphaAttachment } from "../crypto/alpha-attachments.js";
 
 const REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 const MESSAGE_TEXT_CHUNK_SIZE = 300;
@@ -54,7 +54,7 @@ async function decryptAttachment(attachment, { channelId, getChannelKey }) {
   if (!key) throw new Error("Encrypted channel key unavailable.");
   const blob = await openAlphaAttachment(attachment, key, context, (location) =>
     fetchAlphaCiphertext(location, ciphertextSize(attachment.manifest)));
-  return new Blob([blob], { type: safeAlphaMediaType(attachment.type) });
+  return new Blob([blob], { type: alphaMediaBlobType(attachment.name, attachment.type) });
 }
 
 function saveBlob(blob, name) {
@@ -81,12 +81,14 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const [playbackError, setPlaybackError] = useState(false);
   const urlRef = useRef("");
   const generationRef = useRef(0);
   useEffect(() => {
     const generation = ++generationRef.current;
     setUrl("");
     setError(false);
+    setPlaybackError(false);
     return () => {
       if (generationRef.current === generation) generationRef.current++;
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
@@ -94,7 +96,7 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
     };
   }, [attachment, channelId, keyringGeneration]);
 
-  const type = safeAlphaMediaType(attachment?.type);
+  const type = alphaMediaBlobType(attachment?.name, attachment?.type);
   const kind = getFileKind({ name: attachment?.name, type });
 
   async function open() {
@@ -123,7 +125,14 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
     onClick={() => onPreviewFile?.({ url, name: attachment?.name, type })}>
     <img src={url} alt={attachment?.name} />
   </button>;
-  if (url && type.startsWith("video/")) return <video className="message-video" controls src={url} />;
+  if (url && type.startsWith("video/")) return <>
+    <video className="message-video" controls preload="metadata" onError={() => setPlaybackError(true)}>
+      <source src={url} type={type} />
+    </video>
+    {playbackError ? <span className="message-attachment-error" role="status">
+      This video can't play in this browser ({attachment?.type || "unknown format"}). Use Download in the ⋮ menu.
+    </span> : null}
+  </>;
   if (url) return <button className={`message-file-link${kind === "document" ? " message-document-preview" : ""}`}
     type="button" onClick={() => onPreviewFile?.({ url, name: attachment?.name, type })}>
     <FileText size={18} aria-hidden="true" /><span>{attachment?.name}</span>
@@ -133,7 +142,7 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
       {busy ? <LoaderCircle size={18} aria-hidden="true" /> : <FileText size={18} aria-hidden="true" />}
       <span>{busy ? "Decrypting…" : voice ? "Load voice message" : `Open ${attachment?.name || "attachment"}`}</span>
     </button>
-    {error ? <span role="status">Could not decrypt attachment.</span> : null}
+    {error ? <span className="message-attachment-error" role="status">Could not decrypt attachment.</span> : null}
   </div>;
 }
 

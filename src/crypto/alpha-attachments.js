@@ -18,6 +18,29 @@ export function safeAlphaMediaType(type) {
   return PREVIEW_TYPES.has(normalized) ? normalized : "application/octet-stream";
 }
 
+const MEDIA_EXTENSION_TYPES = new Map([
+  ["mp4", "video/mp4"], ["m4v", "video/mp4"], ["webm", "video/webm"], ["ogv", "video/ogg"],
+  ["mov", "video/quicktime"], ["mkv", "video/x-matroska"], ["avi", "video/x-msvideo"], ["3gp", "video/3gpp"],
+  ["mp3", "audio/mpeg"], ["m4a", "audio/mp4"], ["aac", "audio/aac"], ["wav", "audio/wav"],
+  ["flac", "audio/flac"], ["oga", "audio/ogg"], ["opus", "audio/ogg"],
+  ["png", "image/png"], ["jpg", "image/jpeg"], ["jpeg", "image/jpeg"], ["gif", "image/gif"],
+  ["webp", "image/webp"], ["avif", "image/avif"]
+]);
+
+// Media elements never execute active content, so a sender-declared audio/video
+// MIME is passed through and common extensions are inferred when the file has no
+// usable type. Anything else keeps the strict preview allowlist so HTML/SVG/script
+// attachments still decrypt to application/octet-stream and are never rendered.
+export function alphaMediaBlobType(name, type) {
+  const normalized = String(type || "").toLowerCase().split(";")[0].trim();
+  if (normalized && !BLOCKED_TYPES.has(normalized) &&
+      (normalized.startsWith("audio/") || normalized.startsWith("video/"))) return normalized;
+  if (PREVIEW_TYPES.has(normalized)) return normalized;
+  const extension = String(name || "").split(".").pop()?.toLowerCase() || "";
+  if (MEDIA_EXTENSION_TYPES.has(extension)) return MEDIA_EXTENSION_TYPES.get(extension);
+  return "application/octet-stream";
+}
+
 function allowedMetadata(name, type) {
   return typeof name === "string" && name.length > 0 && name.length <= 255 &&
     !BLOCKED_EXTENSION.test(name) && typeof type === "string" && type.length <= 255 &&
