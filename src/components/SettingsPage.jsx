@@ -28,6 +28,7 @@ import ScheduleEditor from "./ScheduleEditor.jsx";
 import { StatusCalendarEditor } from "./Modals.jsx";
 import AccountSessions from "./AccountSessions.jsx";
 import CompanionDevices from "./CompanionDevices.jsx";
+import { recoveryFailureMessage } from "../crypto/recovery-diagnostics.js";
 
 function formatAdminValue(value) {
   if (value === null || value === undefined || value === "") return "Not available";
@@ -517,8 +518,8 @@ export default function SettingsPage({
                           await onProvisionAlphaPassword(alphaPassword);
                           setAlphaPasswordMessage("Recovery password activated.");
                           setAlphaPassword("");
-                        } catch {
-                          setAlphaPasswordMessage("Could not activate recovery. If you already have keys, unlock them first.");
+                        } catch (error) {
+                          setAlphaPasswordMessage(recoveryFailureMessage(error, "Could not activate recovery. If you already have keys, unlock them first."));
                         } finally {
                           setAlphaPasswordBusy(false);
                         }

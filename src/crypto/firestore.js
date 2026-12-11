@@ -1,7 +1,8 @@
 import { doc, getDocFromServer, setDoc } from "firebase/firestore";
 import { getAuth } from "firebase/auth";
+import { firestoreRestHeaders } from "./firestore-rest.js";
 
-export async function readPasswordStage(db, userId) {
+export async function readPasswordStage(db, userId, { getAppCheckToken } = {}) {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(userId)) throw new Error("Password setup unavailable.");
   const user = getAuth(db.app).currentUser;
   const project = db.app.options.projectId;
@@ -9,10 +10,10 @@ export async function readPasswordStage(db, userId) {
     throw new Error("Password setup unavailable.");
   }
   const response = await fetch(`https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents/crypto-password-staging/${userId}`, {
-    headers: { Authorization: `Bearer ${await user.getIdToken()}` }, cache: "no-store"
+    headers: await firestoreRestHeaders(user, getAppCheckToken), cache: "no-store"
   });
   if (response.status === 404) return null;
-  if (!response.ok) throw new Error("Password setup unavailable.");
+  if (!response.ok) throw Object.assign(new Error("Password setup unavailable."), { status: response.status });
   const stage = await response.json();
   const f = stage.fields;
   const p = f?.proofPublicKey?.mapValue?.fields;
@@ -24,29 +25,29 @@ export async function readPasswordStage(db, userId) {
   } };
 }
 
-export async function writePasswordStage(db, userId, slot, { bootstrap = false } = {}) {
+export async function writePasswordStage(db, userId, slot, { bootstrap = false, getAppCheckToken } = {}) {
   await setDoc(doc(db, "crypto-password-staging", userId), { userId, ...slot, ...(bootstrap ? { bootstrap: true } : {}) });
-  const stage = await readPasswordStage(db, userId);
+  const stage = await readPasswordStage(db, userId, { getAppCheckToken });
   if (!stage) throw new Error("Password setup unavailable.");
   return stage.updateTime;
 }
 
 // REST exposes updateTime, which the browser Firestore SDK snapshot does not.
 // Both documents are read directly from the server under the member's token.
-export async function loadStagedPasswordSlot(db, userId) {
+export async function loadStagedPasswordSlot(db, userId, { getAppCheckToken } = {}) {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(userId)) throw new Error("Invalid user.");
   const user = getAuth(db.app).currentUser;
   if (!user || user.uid !== userId) throw new Error("Password recovery unavailable.");
   const project = db.app.options.projectId;
   if (typeof project !== "string" || !/^[a-z0-9-]+$/.test(project)) throw new Error("Password recovery unavailable.");
   const base = `https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents`;
-  const token = await user.getIdToken();
+  const headers = await firestoreRestHeaders(user, getAppCheckToken);
   const read = async (collection) => {
     const response = await fetch(`${base}/${collection}/${userId}`, {
-      headers: { Authorization: `Bearer ${token}` }, cache: "no-store"
+      headers, cache: "no-store"
     });
     if (response.status === 404) return null;
-    if (!response.ok) throw new Error("Password recovery unavailable.");
+    if (!response.ok) throw Object.assign(new Error("Password recovery unavailable."), { status: response.status });
     return response.json();
   };
   const [stage, activation] = await Promise.all([read("crypto-password-staging"), read("crypto-password-activations")]);

@@ -40,7 +40,8 @@ import {
 } from "firebase/firestore";
 import { onChildAdded, onValue, ref as rtdbRef, set, remove } from "firebase/database";
 import { AlertCircle, AlertTriangle, Pin } from "lucide-react";
-import { auth, db, rtdb } from "../firebase.js";
+import { auth, db, rtdb, appCheck } from "../firebase.js";
+import { getToken as getAppCheckToken } from "firebase/app-check";
 import { uploadToCloudinary } from "../cloudinary.js";
 import { getCompanionCallAvailability, notifyPairedMessageDevices, syncCompanionSoundPreferences } from "./utils/companionRelay.js";
 
@@ -87,6 +88,7 @@ import { createRecoveryKeyring } from "./crypto/recovery.js";
 import { supportsSlotProof } from "./crypto/slot-proof.js";
 import { loadChannelDelivery, loadMemberChannelKey, loadStagedPasswordSlot, loadUserSlots, readPasswordStage, writePasswordStage } from "./crypto/firestore.js";
 import { fromBase64 } from "./crypto/primitives.js";
+import { recoveryStep } from "./crypto/recovery-diagnostics.js";
 import { writeAlphaTextMessage } from "./crypto/alpha-message.js";
 import { signOutCurrentSession } from "./utils/accountSessions.js";
 import { bootstrapFreshSession, isTransientSessionError, validateSessionUser } from "./utils/sessionBootstrap.js";
@@ -156,6 +158,10 @@ function richPresenceApiUrl(path) {
   return `${workerUrl.replace(/^wss:/, "https:").replace(/^ws:/, "http:").replace(/\/$/, "")}${path}`;
 }
 
+function alphaRestOptions() {
+  return appCheck ? { getAppCheckToken: async () => (await getAppCheckToken(appCheck)).token } : {};
+}
+
 async function workerMessageMutation(payload, fallback) {
   return mutateMessageWithFallback(async () => {
     const user = auth.currentUser;
@@ -203,7 +209,7 @@ export default function App() {
   if (!alphaKeyringRef.current) {
     alphaKeyringRef.current = createRecoveryKeyring({
       loadSlots: (uid) => loadUserSlots(db, uid),
-      loadStagedPassword: (uid) => loadStagedPasswordSlot(db, uid),
+      loadStagedPassword: (uid) => loadStagedPasswordSlot(db, uid, alphaRestOptions()),
       loadChannelWrap: (uid, channelId, version) => loadMemberChannelKey(db, uid, channelId, version),
       loadChannelDelivery: async (uid, channelId, version) => {
         const read = () => loadChannelDelivery(db, uid, channelId, version);
@@ -2282,7 +2288,7 @@ export default function App() {
 
   async function provisionAlphaPassword(passwordValue) {
     if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true" || !user || !passwordValue) throw new Error("Password setup unavailable.");
-    const tokenResult = await user.getIdTokenResult();
+    const tokenResult = await recoveryStep("session", () => user.getIdTokenResult());
     const sessionId = tokenResult.claims.sessionId;
     if (typeof sessionId !== "string") throw new Error("Password setup unavailable.");
     const post = async (path, body) => {
@@ -2291,25 +2297,25 @@ export default function App() {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` },
         body: JSON.stringify(body), signal: AbortSignal.timeout(10000)
       });
-      if (!response.ok) throw new Error("Password setup unavailable.");
+      if (!response.ok) throw Object.assign(new Error("Password setup unavailable."), { status: response.status });
       return response.json();
     };
     const adapters = {
       sessionId,
-      readStage: (uid) => readPasswordStage(db, uid),
-      writeStage: (uid, slot, options) => writePasswordStage(db, uid, slot, options),
-      issueNonce: async (body) => (await post("/alpha/proof-nonce", body)).nonce,
-      activate: (proof) => post("/alpha/activate-password", proof)
+      readStage: (uid) => recoveryStep("stage-read", () => readPasswordStage(db, uid, alphaRestOptions())),
+      writeStage: (uid, slot, options) => recoveryStep("stage-write", () => writePasswordStage(db, uid, slot, { ...options, ...alphaRestOptions() })),
+      issueNonce: (body) => recoveryStep("nonce", async () => (await post("/alpha/proof-nonce", body)).nonce),
+      activate: (proof) => recoveryStep("activation", () => post("/alpha/activate-password", proof))
     };
-    const existingSlots = await loadUserSlots(db, user.uid);
+    const existingSlots = await recoveryStep("slot-read", () => loadUserSlots(db, user.uid));
     if (!existingSlots) {
       await alphaKeyringRef.current.bootstrapPassword(user.uid, passwordValue, adapters);
       setAlphaKeyringGeneration((value) => value + 1);
-      await registerAlphaRecipient(user, "password");
+      await recoveryStep("registration", () => registerAlphaRecipient(user, "password"));
     } else {
       const proof = await alphaKeyringRef.current.preparePasswordSlot(user.uid, passwordValue, adapters);
       await adapters.activate(proof);
-      await registerAlphaRecipient(user, "password");
+      await recoveryStep("registration", () => registerAlphaRecipient(user, "password"));
     }
   }
 
@@ -4246,7 +4252,7 @@ export default function App() {
               const currentUser = auth.currentUser;
               if (!currentUser || currentUser.uid !== sessionUserId) throw new Error("Encrypted channel key unavailable.");
               const sessionId = (await currentUser.getIdTokenResult()).claims.sessionId;
-              const slotType = await loadStagedPasswordSlot(db, currentUser.uid) ? "password" : "google";
+              const slotType = await loadStagedPasswordSlot(db, currentUser.uid, alphaRestOptions()) ? "password" : "google";
               const post = async (path, body) => {
                 if (auth.currentUser?.uid !== currentUser.uid) throw new Error("Encrypted channel key unavailable.");
                 const response = await fetch(richPresenceApiUrl(path), {

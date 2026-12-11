@@ -16,11 +16,12 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const useFirebaseEmulators = import.meta.env.VITE_USE_FIREBASE_EMULATORS === "true";
 const appCheckSiteKey = import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY;
+export let appCheck = null;
 
 // App Check tokens are attached automatically to Firebase service requests.
 // Do not initialize reCAPTCHA Enterprise against local emulators.
 if (!useFirebaseEmulators && appCheckSiteKey) {
-  initializeAppCheck(app, {
+  appCheck = initializeAppCheck(app, {
     provider: new ReCaptchaEnterpriseProvider(appCheckSiteKey),
     isTokenAutoRefreshEnabled: true
   });
