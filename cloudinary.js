@@ -1,6 +1,8 @@
 import { auth } from "./firebase.js";
 
-export async function uploadToCloudinary(file, kind = "message", { workerVerified = false } = {}) {
+export async function uploadToCloudinary(file, kind = "message", { workerVerified = false, resourceType = "auto" } = {}) {
+  if (!["auto", "raw"].includes(resourceType)) throw new Error("Invalid upload type.");
+  if ((kind === "encrypted") !== (resourceType === "raw")) throw new Error("Invalid encrypted upload type.");
   if (!auth.currentUser) {
     throw new Error("Not signed in");
   }
@@ -42,7 +44,7 @@ export async function uploadToCloudinary(file, kind = "message", { workerVerifie
   }
 
   const response = await fetch(
-    `https://api.cloudinary.com/v1_1/${cloudName}/auto/upload`,
+    `https://api.cloudinary.com/v1_1/${cloudName}/${resourceType}/upload`,
     {
       method: "POST",
       body: formData
@@ -56,6 +58,7 @@ export async function uploadToCloudinary(file, kind = "message", { workerVerifie
 
   const result = await response.json();
   if (result.type !== "authenticated") throw new Error("Upload was not stored as authenticated.");
+  if (resourceType === "raw" && result.resource_type !== "raw") throw new Error("Upload was not stored as a raw file.");
   const deliveryRes = await fetch("/api/cloudinary-signature", {
     method: "POST",
     headers: { Authorization: `Bearer ${await auth.currentUser.getIdToken()}`, "Content-Type": "application/json" },

@@ -1,0 +1,95 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { webcrypto } from "node:crypto";
+import { createAlphaAttachment, fetchAlphaCiphertext, openAlphaAttachment, isAlphaCiphertextUrl, safeAlphaMediaType, validateAlphaFile } from "../src/crypto/alpha-attachments.js";
+import { MEDIA_CHUNK_SIZE } from "../src/crypto/primitives.js";
+import { encodeAlphaMediaMessage, decodeAlphaMediaMessage } from "../src/crypto/alpha-media-message.js";
+import { readAlphaTextMessage, writeAlphaTextMessage } from "../src/crypto/alpha-message.js";
+
+globalThis.crypto ??= webcrypto;
+const context = { channelId: "group", keyVersion: 2, cloudName: "quadchat" };
+const makeUrl = (index) => `https://res.cloudinary.com/quadchat/raw/authenticated/s--AbCd1234--/v42/cipher_${index}.bin`;
+
+test("encrypted raw chunks round trip without sending file content or metadata to transport", async () => {
+  const bytes = crypto.getRandomValues(new Uint8Array(1024));
+  const source = new Uint8Array(MEDIA_CHUNK_SIZE + bytes.length);
+  source.set(bytes, MEDIA_CHUNK_SIZE);
+  const file = new File([source], "private-photo.png", { type: "image/png" });
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  let stored;
+  const attachment = await createAlphaAttachment(file, key, context, async (ciphertext) => {
+    assert.ok(ciphertext instanceof Blob);
+    assert.equal(ciphertext.type, "application/octet-stream");
+    assert.notDeepEqual(new Uint8Array(await ciphertext.slice(-bytes.length).arrayBuffer()), bytes);
+    stored = ciphertext;
+    return makeUrl(0);
+  });
+  assert.equal(attachment.manifest.chunks.length, 2);
+  const opened = await openAlphaAttachment(attachment, key, context, async () => stored);
+  assert.equal(opened.type, "image/png");
+  assert.deepEqual(new Uint8Array(await opened.arrayBuffer()), source);
+  const first = new Uint8Array(await stored.arrayBuffer());
+  first[0] ^= 1;
+  await assert.rejects(openAlphaAttachment(attachment, key, context, async () => new Blob([first])));
+  await assert.rejects(openAlphaAttachment(attachment, key, { ...context, channelId: "other" }, async () => stored));
+});
+
+test("untrusted manifest URLs and mismatched sizes are rejected before fetching", async () => {
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  const file = new File(["fixture"], "note.txt", { type: "text/plain" });
+  const attachment = await createAlphaAttachment(file, key, context, async () => makeUrl(0));
+  for (const url of ["https://evil.example/x", "http://res.cloudinary.com/quadchat/raw/authenticated/x",
+    "https://res.cloudinary.com/other/raw/authenticated/s--AbCd1234--/v42/x",
+    `${makeUrl(0)}?secret=x`]) {
+    assert.equal(isAlphaCiphertextUrl(url, context.cloudName), false);
+    const bad = structuredClone(attachment);
+    bad.manifest.location = url;
+    let called = false;
+    await assert.rejects(openAlphaAttachment(bad, key, context, async () => { called = true; }));
+    assert.equal(called, false);
+  }
+  await assert.rejects(openAlphaAttachment(attachment, key, context, async () => new Uint8Array(2)));
+});
+
+test("attachment and recording manifests remain inside the encrypted message", async () => {
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  const file = new File(["voice fixture"], "Voice message.webm", { type: "audio/webm" });
+  const attachment = await createAlphaAttachment(file, key, context, async () => makeUrl(0));
+  const value = encodeAlphaMediaMessage({ attachments: [attachment], voice: true, duration: 2 });
+  const message = { channelId: "group", messageId: "m1", userId: "alice" };
+  let record;
+  await writeAlphaTextMessage({ ...message, text: value }, {
+    readCurrentVersion: async () => 2, getChannelKey: async () => key, writeEncrypted: async (data) => { record = data; }
+  });
+  assert.equal(JSON.stringify(record).includes(file.name), false);
+  assert.equal(JSON.stringify(record).includes(makeUrl(0)), false);
+  const plaintext = await readAlphaTextMessage({ ...message, encrypted: record.encrypted }, { getChannelKey: async () => key });
+  assert.deepEqual(decodeAlphaMediaMessage(plaintext), { text: "", attachments: [attachment], voice: true, duration: 2 });
+  assert.throws(() => decodeAlphaMediaMessage("\u001eQM1:{bad"));
+});
+
+test("ciphertext fetching is bounded and active file types are not previewed", async () => {
+  assert.equal(safeAlphaMediaType("text/html"), "application/octet-stream");
+  assert.equal(safeAlphaMediaType("image/png"), "image/png");
+  assert.throws(() => validateAlphaFile(new File(["x"], "bad.svg", { type: "image/svg+xml" })));
+  const blob = await fetchAlphaCiphertext(makeUrl(0), 17, async (_url, opts) => {
+    assert.equal(opts.redirect, "error");
+    assert.equal(opts.credentials, "omit");
+    return new Response(new Uint8Array(17));
+  });
+  assert.equal(blob.size, 17);
+  await assert.rejects(fetchAlphaCiphertext(makeUrl(0), 17, async () => new Response(new Uint8Array(18))));
+  await assert.rejects(fetchAlphaCiphertext(makeUrl(0), 17, async () => new Response(new Uint8Array(16))));
+});
+
+test("four maximum-size file manifests fit within the encrypted message limit", () => {
+  const attachments = Array.from({ length: 4 }, (_, index) => ({
+    name: `${"x".repeat(240)}${index}.bin`, type: "application/octet-stream",
+    manifest: { v: 2, channelId: "group", keyVersion: 2, mediaId: `media${index}`,
+      size: 50 * 1024 * 1024, type: "application/octet-stream", location: makeUrl(index),
+      chunks: Array(13).fill("A".repeat(16)) }
+  }));
+  const encoded = encodeAlphaMediaMessage({ text: "😀".repeat(250), attachments });
+  assert.ok(new TextEncoder().encode(encoded).length <= 12000);
+  assert.equal(decodeAlphaMediaMessage(encoded).attachments.length, 4);
+});

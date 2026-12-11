@@ -95,6 +95,8 @@ import { automaticPasswordRecovery } from "./crypto/automatic-password-recovery.
 import { readAlphaTextMessage, writeAlphaTextMessage } from "./crypto/alpha-message.js";
 import { decodeAlphaAnnouncement, encodeAlphaAnnouncement, isAlphaCommand, resolveAlphaCommand } from "./crypto/alpha-command.js";
 import { decodeAlphaReply, encodeAlphaReply } from "./crypto/alpha-reply.js";
+import { createAlphaAttachment, validateAlphaFile } from "./crypto/alpha-attachments.js";
+import { decodeAlphaMediaMessage, encodeAlphaMediaMessage } from "./crypto/alpha-media-message.js";
 import { signOutCurrentSession } from "./utils/accountSessions.js";
 import { bootstrapFreshSession, isTransientSessionError, validateSessionUser } from "./utils/sessionBootstrap.js";
 import {
@@ -3831,9 +3833,89 @@ export default function App() {
     };
   }
 
+  async function getOrCreateAlphaChannelVersion(channel, uid) {
+    const channelRef = doc(db, "crypto-channel-keys", channel);
+    let snapshot = await getDocFromServer(channelRef);
+    if (!snapshot.exists()) {
+      const currentUser = auth.currentUser;
+      if (!currentUser || currentUser.uid !== uid) throw new Error("Encrypted channel key unavailable.");
+      const sessionId = (await currentUser.getIdTokenResult()).claims.sessionId;
+      const slotType = await loadStagedPasswordSlot(db, uid, alphaRestOptions()) ? "password" : "google";
+      const post = async (path, body) => {
+        if (auth.currentUser?.uid !== uid) throw new Error("Encrypted channel key unavailable.");
+        const response = await fetch(richPresenceApiUrl(path), {
+          method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await currentUser.getIdToken()}` },
+          body: JSON.stringify(body), signal: AbortSignal.timeout(10000)
+        });
+        if (!response.ok) throw new Error("Encrypted channel key unavailable.");
+        return response.json();
+      };
+      try {
+        const proof = await alphaKeyringRef.current.prepareChannelCreation(uid, channel, {
+          sessionId, slotType, issueNonce: async (body) => (await post("/alpha/proof-nonce", body)).nonce
+        });
+        await post("/alpha/create-channel", proof);
+      } catch (error) {
+        snapshot = await getDocFromServer(channelRef);
+        if (!snapshot.exists()) throw error;
+      }
+      if (!snapshot.exists()) snapshot = await getDocFromServer(channelRef);
+    }
+    if (!snapshot.exists() || snapshot.data().channelId !== channel) throw new Error("Encrypted channel key unavailable.");
+    return snapshot.data().currentVersion;
+  }
+
+  async function sendAlphaMedia(files, { text = "", reply = null, voice = false, duration = null } = {}) {
+    const uid = sessionUserId, channel = activeChannel;
+    if (!uid || !user || auth.currentUser?.uid !== uid || !files.length || files.length > 4 ||
+        (channel === "updates" && !isCurrentUserDeveloper) ||
+        isJinxMuted || (!isCurrentUserAdmin && isProfileMuted(currentProfile)) ||
+        typeof text !== "string" || text.length > 500) {
+      throw new Error("Encrypted upload unavailable.");
+    }
+    const safeReply = reply ? decodeAlphaReply(encodeAlphaReply("reply", reply)).replyTo : null;
+    files.forEach(validateAlphaFile);
+    const version = await getOrCreateAlphaChannelVersion(channel, uid);
+    const key = await getAlphaChannelKey(channel, version);
+    const attachments = [];
+    for (const file of files) {
+      const attachment = await createAlphaAttachment(file, key, {
+        channelId: channel, keyVersion: version, cloudName: import.meta.env.VITE_CLOUDINARY_CLOUD_NAME
+      }, async (ciphertext) => {
+        if (auth.currentUser?.uid !== uid || activeChannelRef.current !== channel) throw new Error("Upload cancelled.");
+        return uploadToCloudinary(new File([ciphertext], "encrypted.bin", { type: "application/octet-stream" }),
+          "encrypted", { resourceType: "raw" });
+      });
+      attachments.push(attachment);
+    }
+    if (auth.currentUser?.uid !== uid || activeChannelRef.current !== channel) throw new Error("Upload cancelled.");
+    const content = encodeAlphaMediaMessage({ text, attachments, replyTo: safeReply, voice, duration });
+    const ref = doc(messagesRef(channel));
+    await writeAlphaTextMessage({ channelId: channel, messageId: ref.id, userId: uid, text: content }, {
+      readCurrentVersion: async () => version,
+      getChannelKey: async () => key,
+      writeEncrypted: (payload) => setDoc(ref, { ...payload, createdAt: serverTimestamp() })
+    });
+  }
+
   async function sendAudioRecording(blob, duration) {
     if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") {
-      setError("Voice messages are unavailable in encrypted alpha mode.");
+      if (isRecording || isRecordingPaused) {
+        stopRecording(true);
+        return;
+      }
+      if (isSending) return;
+      setIsSending(true);
+      setError("");
+      try {
+        await sendAlphaMedia([new File([blob], "Voice message.webm", { type: "audio/webm" })], {
+          voice: true, duration
+        });
+      } catch {
+        setError("Could not send the encrypted recording. No plaintext was uploaded.");
+      } finally {
+        setIsSending(false);
+      }
       return;
     }
     const file = new File([blob], "Voice message.webm", {
@@ -4135,10 +4217,12 @@ export default function App() {
           encrypted: item.encrypted }, { getChannelKey: getAlphaChannelKey })
         : (typeof item.text === "string" ? item.text : "");
       if (activeChannelRef.current !== activeChannel) return;
-      const reply = decodeAlphaReply(value);
+      const media = decodeAlphaMediaMessage(value);
+      if (media?.voice) throw new Error("Voice messages cannot be edited.");
+      const reply = media ? { text: media.text, replyTo: media.replyTo || null } : decodeAlphaReply(value);
       const decoded = decodeAlphaAnnouncement(reply.text, true);
       setEditingMessage({ id: item.id, text: decoded.text, userId: item.userId, channelId: activeChannel,
-        encrypted: item.encrypted || null, adminAnnouncement: decoded.adminCommand, replyTo: reply.replyTo });
+        encrypted: item.encrypted || null, adminAnnouncement: decoded.adminCommand, replyTo: reply.replyTo, media });
       setMessage(decoded.text);
       setTimeout(() => composerInputRef.current?.focus(), 0);
     } catch {
@@ -4336,7 +4420,8 @@ export default function App() {
           const ref = doc(messagesRef(activeChannel), editingMessage.id);
           await writeAlphaTextMessage({
             channelId: activeChannel, messageId: editingMessage.id, userId: editingMessage.userId,
-            text: editingMessage.replyTo ? encodeAlphaReply(text, editingMessage.replyTo) :
+            text: editingMessage.media ? encodeAlphaMediaMessage({ ...editingMessage.media, text }) :
+              editingMessage.replyTo ? encodeAlphaReply(text, editingMessage.replyTo) :
               editingMessage.adminAnnouncement ? encodeAlphaAnnouncement(text) : text
           }, {
             readCurrentVersion: async (channel) => {
@@ -4366,8 +4451,25 @@ export default function App() {
         }
         return;
       }
-      if (pendingFiles.length || isRecording || isRecordingPaused) {
-        setError("Attachments and recordings are unavailable in encrypted alpha mode.");
+      if (pendingFiles.length) {
+        if (isSending || !user || !sessionUserId) return;
+        if (isAlphaCommand(message.trim())) {
+          setError("Send commands without attachments.");
+          return;
+        }
+        setIsSending(true);
+        setError("");
+        try {
+          await sendAlphaMedia(pendingFiles.map((item) => item.file), { text: message.trim(), reply: replyTo });
+          pendingFiles.forEach((item) => { if (item.previewUrl) URL.revokeObjectURL(item.previewUrl); });
+          setPendingFiles([]);
+          setMessage("");
+          setReplyTo(null);
+        } catch {
+          setError("Could not send encrypted attachments. No plaintext was uploaded.");
+        } finally {
+          setIsSending(false);
+        }
         return;
       }
       if (isJinxMuted || (!isCurrentUserAdmin && isProfileMuted(currentProfile))) {
@@ -4396,37 +4498,7 @@ export default function App() {
         const text = replyTo ? encodeAlphaReply(command.text, replyTo) :
           actionCompleted ? encodeAlphaAnnouncement(command.text) : command.text;
         await writeAlphaTextMessage({ channelId: activeChannel, messageId: ref.id, userId: sessionUserId, text }, {
-          readCurrentVersion: async (channel) => {
-            const channelRef = doc(db, "crypto-channel-keys", channel);
-            let snapshot = await getDocFromServer(channelRef);
-            if (!snapshot.exists()) {
-              const currentUser = auth.currentUser;
-              if (!currentUser || currentUser.uid !== sessionUserId) throw new Error("Encrypted channel key unavailable.");
-              const sessionId = (await currentUser.getIdTokenResult()).claims.sessionId;
-              const slotType = await loadStagedPasswordSlot(db, currentUser.uid, alphaRestOptions()) ? "password" : "google";
-              const post = async (path, body) => {
-                if (auth.currentUser?.uid !== currentUser.uid) throw new Error("Encrypted channel key unavailable.");
-                const response = await fetch(richPresenceApiUrl(path), {
-                  method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await currentUser.getIdToken()}` },
-                  body: JSON.stringify(body), signal: AbortSignal.timeout(10000)
-                });
-                if (!response.ok) throw new Error("Encrypted channel key unavailable.");
-                return response.json();
-              };
-              try {
-                const proof = await alphaKeyringRef.current.prepareChannelCreation(currentUser.uid, channel, {
-                  sessionId, slotType, issueNonce: async (body) => (await post("/alpha/proof-nonce", body)).nonce
-                });
-                await post("/alpha/create-channel", proof);
-              } catch (error) {
-                snapshot = await getDocFromServer(channelRef);
-                if (!snapshot.exists()) throw error;
-              }
-              if (!snapshot.exists()) snapshot = await getDocFromServer(channelRef);
-            }
-            if (!snapshot.exists() || snapshot.data().channelId !== channel) throw new Error("Encrypted channel key unavailable.");
-            return snapshot.data().currentVersion;
-          },
+          readCurrentVersion: (channel) => getOrCreateAlphaChannelVersion(channel, sessionUserId),
           getChannelKey: (channel, version) => alphaKeyringRef.current.getChannelKey(channel, version),
           writeEncrypted: (payload) => setDoc(ref, { ...payload, createdAt: serverTimestamp() })
         });

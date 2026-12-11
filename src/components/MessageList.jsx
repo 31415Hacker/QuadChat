@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   Ban,
   CornerDownLeft,
+  Download,
   FileText,
   Image,
   Info,
@@ -31,10 +32,68 @@ import {
 import { formatDuration } from "../utils/format.js";
 import { readAlphaTextMessage } from "../crypto/alpha-message.js";
 import { decodeAlphaAnnouncement } from "../crypto/alpha-command.js";
-import { decodeAlphaReply } from "../crypto/alpha-reply.js";
+import { decodeAlphaReply, encodeAlphaReply } from "../crypto/alpha-reply.js";
+import { decodeAlphaMediaMessage } from "../crypto/alpha-media-message.js";
+import { fetchAlphaCiphertext, openAlphaAttachment, safeAlphaMediaType, validateAlphaAttachment } from "../crypto/alpha-attachments.js";
 
 const REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 const MESSAGE_TEXT_CHUNK_SIZE = 300;
+
+function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGeneration, voice }) {
+  const [url, setUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const urlRef = useRef("");
+  const generationRef = useRef(0);
+  useEffect(() => {
+    const generation = ++generationRef.current;
+    setUrl("");
+    setError(false);
+    return () => {
+      if (generationRef.current === generation) generationRef.current++;
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+      urlRef.current = "";
+    };
+  }, [attachment, channelId, keyringGeneration]);
+
+  async function open() {
+    const generation = generationRef.current;
+    setBusy(true);
+    setError(false);
+    try {
+      const manifest = attachment.manifest;
+      const context = { channelId, keyVersion: manifest?.keyVersion, cloudName: import.meta.env.VITE_CLOUDINARY_CLOUD_NAME };
+      validateAlphaAttachment(attachment, context);
+      const key = await getChannelKey(channelId, manifest.keyVersion);
+      const blob = await openAlphaAttachment(attachment, key, context, (location) =>
+        fetchAlphaCiphertext(location, manifest.size + manifest.chunks.length * 16));
+      if (generationRef.current !== generation) return;
+      const safeBlob = new Blob([blob], { type: safeAlphaMediaType(attachment.type) });
+      const next = URL.createObjectURL(safeBlob);
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+      urlRef.current = next;
+      setUrl(next);
+    } catch {
+      if (generationRef.current === generation) setError(true);
+    } finally {
+      if (generationRef.current === generation) setBusy(false);
+    }
+  }
+
+  const type = safeAlphaMediaType(attachment?.type);
+  if (url && (voice || type.startsWith("audio/"))) return <AudioPlayer src={url} type={type} />;
+  return <div className="message-attachments">
+    {url && type.startsWith("image/") ? <img className="message-image-link" src={url} alt={attachment.name} /> : null}
+    {url && type.startsWith("video/") ? <video className="message-video" controls src={url} /> : null}
+    {url ? <a className="message-file-link" href={url} download={attachment.name}>
+      <Download size={18} aria-hidden="true" /><span>Download {attachment.name}</span>
+    </a> : <button className="message-file-link" type="button" onClick={open} disabled={busy}>
+      {busy ? <LoaderCircle size={18} aria-hidden="true" /> : <FileText size={18} aria-hidden="true" />}
+      <span>{busy ? "Decrypting…" : voice ? "Load voice message" : `Open ${attachment?.name || "attachment"}`}</span>
+    </button>}
+    {error ? <span role="status">Could not decrypt attachment.</span> : null}
+  </div>;
+}
 
 function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, profiles, sessionUserId, knownNames, onJumpToMessage }) {
   const [text, setText] = useState(null);
@@ -42,7 +101,11 @@ function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, p
     let cancelled = false;
     setText(null);
     readAlphaTextMessage({ channelId, messageId: item.id, userId: item.userId, encrypted: item.encrypted }, { getChannelKey })
-      .then((value) => { if (!cancelled) setText(decodeAlphaReply(value)); })
+      .then((value) => {
+        const media = decodeAlphaMediaMessage(value);
+        const reply = media?.replyTo ? decodeAlphaReply(encodeAlphaReply("reply", media.replyTo)).replyTo : null;
+        if (!cancelled) setText(media ? { ...media, replyTo: reply } : decodeAlphaReply(value));
+      })
       .catch(() => { if (!cancelled) setText(null); });
     return () => { cancelled = true; };
   }, [channelId, item.id, item.userId, item.encrypted, getChannelKey, keyringGeneration]);
@@ -63,8 +126,10 @@ function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, p
       <strong>{reply.senderName || "Unknown"}</strong>
       <span className="reply-card-preview"><span>{reply.text || "Message unavailable"}</span></span>
     </div> : null}
-    <div className="message-text"><p>{text === null ? "Encrypted message unavailable." :
-      renderMessageText(decoded.text, profiles, decoded.adminCommand, sessionUserId, null, knownNames)}</p></div>
+    {text?.attachments?.map((attachment, index) => <EncryptedAttachment key={index} attachment={attachment}
+      channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration} voice={text.voice} />)}
+    {text === null || decoded.text ? <div className="message-text"><p>{text === null ? "Encrypted message unavailable." :
+      renderMessageText(decoded.text, profiles, decoded.adminCommand, sessionUserId, null, knownNames)}</p></div> : null}
   </>;
 }
 
@@ -246,10 +311,10 @@ const MessageItem = memo(function MessageItem({
                 setOpenMessageMenuId("");
                 setReplyError(false);
                 try {
-                  const value = item.encrypted
-                    ? decodeAlphaReply(await readAlphaTextMessage({ channelId, messageId: item.id,
-                      userId: item.userId, encrypted: item.encrypted }, { getChannelKey })).text
-                    : item.text;
+                  const plaintext = item.encrypted ? await readAlphaTextMessage({ channelId, messageId: item.id,
+                    userId: item.userId, encrypted: item.encrypted }, { getChannelKey }) : item.text;
+                  const media = decodeAlphaMediaMessage(plaintext);
+                  const value = media ? (media.text || (media.voice ? "Voice message" : "Attachment")) : decodeAlphaReply(plaintext).text;
                   const decoded = decodeAlphaAnnouncement(value, true);
                   setReplyTo({
                     id: item.id,

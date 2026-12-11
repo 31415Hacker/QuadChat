@@ -8,7 +8,7 @@ function messageContext(channelId, messageId, userId, keyVersion) {
 // No fallback callback is accepted here.
 export async function writeAlphaTextMessage({ channelId, messageId, userId, text }, { readCurrentVersion, getChannelKey, writeEncrypted }) {
   if (![channelId, messageId, userId].every((value) => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value)) ||
-      typeof text !== "string" || !text.trim() || new TextEncoder().encode(text).length > 3000) throw new Error("Encrypted message unavailable.");
+      typeof text !== "string" || !text.trim() || new TextEncoder().encode(text).length > 12000) throw new Error("Encrypted message unavailable.");
   const keyVersion = await readCurrentVersion(channelId);
   if (!Number.isSafeInteger(keyVersion) || keyVersion < 1) throw new Error("Encrypted channel key unavailable.");
   const key = await getChannelKey(channelId, keyVersion);

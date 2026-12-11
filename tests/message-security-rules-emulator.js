@@ -2,6 +2,9 @@
 // "node tests/message-security-rules-emulator.js"
 import assert from "node:assert/strict";
 import { initialIdentityClaim } from "../quadchat-worker/src/alpha-identity-claim.js";
+import { createAlphaAttachment, openAlphaAttachment } from "../src/crypto/alpha-attachments.js";
+import { encodeAlphaMediaMessage, decodeAlphaMediaMessage } from "../src/crypto/alpha-media-message.js";
+import { readAlphaTextMessage, writeAlphaTextMessage } from "../src/crypto/alpha-message.js";
 
 const sid = "bfb40273-2b78-4fb4-a80a-bb5199f531ed";
 const fs = "http://127.0.0.1:18080/v1/projects/quadchat-test/databases/(default)/documents";
@@ -59,6 +62,39 @@ assert.equal((await fire("messages/group/messages/alpha-stale", "PATCH", { field
   "stale encrypted version is denied");
 assert.equal((await fire("messages/group/messages/alpha-dual", "PATCH", { fields: { ...encryptedFields, text: str("plaintext") } }, "alice")).status, 403,
   "encrypted payload cannot include plaintext");
+const mediaKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+const mediaContext = { channelId: "group", keyVersion: 4, cloudName: "fixture" };
+const mediaUrl = "https://res.cloudinary.com/fixture/raw/authenticated/s--AbCd1234--/v1/encrypted.bin";
+let encryptedBlob;
+const audioFixture = new File(["voice fixture"], "Voice message.webm", { type: "audio/webm" });
+const attachment = await createAlphaAttachment(audioFixture, mediaKey, mediaContext, async (blob) => {
+  encryptedBlob = blob;
+  return mediaUrl;
+});
+const mediaValue = encodeAlphaMediaMessage({ attachments: [attachment], voice: true, duration: 3 });
+await writeAlphaTextMessage({ channelId: "group", messageId: "alpha-media", userId: "alice", text: mediaValue }, {
+  readCurrentVersion: async () => 4, getChannelKey: async () => mediaKey,
+  writeEncrypted: async ({ userId, encrypted }) => {
+    const response = await fire("messages/group/messages/alpha-media", "PATCH", { fields: {
+      userId: str(userId), createdAt: { timestampValue: "2026-01-01T00:00:00Z" },
+      encrypted: { mapValue: { fields: { v: { integerValue: String(encrypted.v) },
+        keyVersion: { integerValue: String(encrypted.keyVersion) }, iv: str(encrypted.iv), ciphertext: str(encrypted.ciphertext) } } }
+    } }, "alice");
+    assert.equal(response.ok, true, "encrypted media document can be created");
+  }
+});
+const mediaDoc = await (await fire("messages/group/messages/alpha-media", "GET", undefined, "bob")).json();
+assert.equal(JSON.stringify(mediaDoc).includes("voice fixture"), false);
+assert.equal(JSON.stringify(mediaDoc).includes("Voice message.webm"), false);
+assert.equal(JSON.stringify(mediaDoc).includes(mediaUrl), false);
+const fields = mediaDoc.fields.encrypted.mapValue.fields;
+const decodedMedia = decodeAlphaMediaMessage(await readAlphaTextMessage({
+  channelId: "group", messageId: "alpha-media", userId: "alice",
+  encrypted: { v: Number(fields.v.integerValue), keyVersion: Number(fields.keyVersion.integerValue),
+    iv: fields.iv.stringValue, ciphertext: fields.ciphertext.stringValue }
+}, { getChannelKey: async () => mediaKey }));
+const recoveredAudio = await openAlphaAttachment(decodedMedia.attachments[0], mediaKey, mediaContext, async () => encryptedBlob);
+assert.equal(await recoveredAudio.text(), "voice fixture", "recipient can decrypt recording");
 assert.equal((await fire("messages/group/messages/alpha-ok?updateMask.fieldPaths=text", "PATCH",
   { fields: { text: str("plaintext") } }, "alice")).status, 403,
   "legacy edits cannot add plaintext to an encrypted message");

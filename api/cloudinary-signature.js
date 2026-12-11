@@ -16,6 +16,7 @@ if (!getApps().length) {
 const MAX_MESSAGE_BYTES = 50 * 1024 * 1024; // 50 MB
 const MAX_VOICE_BYTES = 50 * 1024 * 1024; // 50 MB
 const MAX_PROFILE_BYTES = 5 * 1024 * 1024; // 5 MB
+const MAX_ENCRYPTED_BYTES = MAX_MESSAGE_BYTES + Math.ceil(MAX_MESSAGE_BYTES / (4 * 1024 * 1024)) * 16;
 
 // Types that can carry active content and are never allowed, no matter what
 // the client reports.
@@ -58,7 +59,7 @@ function validateUpload(metadata) {
   }
 
   const sizeLimit =
-    kind === "profile" ? MAX_PROFILE_BYTES : MAX_MESSAGE_BYTES;
+    kind === "profile" ? MAX_PROFILE_BYTES : kind === "encrypted" ? MAX_ENCRYPTED_BYTES : MAX_MESSAGE_BYTES;
   if (size > sizeLimit) {
     return kind === "profile"
       ? "Profile pictures must be 5 MB or smaller."
@@ -69,7 +70,11 @@ function validateUpload(metadata) {
     return "This file type is not allowed.";
   }
 
-  if (kind === "profile") {
+  if (kind === "encrypted") {
+    if (fileType !== "application/octet-stream" || fileName !== "encrypted.bin" || metadata.workerVerified === true) {
+      return "Invalid encrypted upload.";
+    }
+  } else if (kind === "profile") {
     if (!fileType.startsWith("image/")) {
       return "Profile pictures must be an image.";
     }
