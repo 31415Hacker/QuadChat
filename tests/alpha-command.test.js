@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isAlphaCommand, resolveAlphaCommand } from "../src/crypto/alpha-command.js";
+import { decodeAlphaAnnouncement, encodeAlphaAnnouncement, isAlphaCommand, resolveAlphaCommand } from "../src/crypto/alpha-command.js";
 import { readAlphaTextMessage, writeAlphaTextMessage } from "../src/crypto/alpha-message.js";
 import { webcrypto } from "node:crypto";
 
@@ -37,13 +37,17 @@ test("command announcement is ciphertext and can be read by a channel member", a
   });
   let record;
   const input = { channelId: "group", messageId: "message1", userId: "admin" };
-  await writeAlphaTextMessage({ ...input, text: command.text }, {
+  await writeAlphaTextMessage({ ...input, text: encodeAlphaAnnouncement(command.text) }, {
     readCurrentVersion: async () => 1, getChannelKey: async () => key,
     writeEncrypted: async (payload) => { record = payload; }
   });
   assert.equal(calls, 1);
   assert.equal(JSON.stringify(record).includes("Alice"), false);
   assert.equal(JSON.stringify(record).includes("?mute"), false);
-  assert.equal(await readAlphaTextMessage({ ...input, encrypted: record.encrypted },
-    { getChannelKey: async () => key }), "Alice was muted");
+  const decoded = await readAlphaTextMessage({ ...input, encrypted: record.encrypted },
+    { getChannelKey: async () => key });
+  assert.deepEqual(decodeAlphaAnnouncement(decoded, true), { text: "Alice was muted", adminCommand: true });
+  assert.equal(decodeAlphaAnnouncement(decoded, false).adminCommand, false);
+  assert.deepEqual(decodeAlphaAnnouncement("ordinary message", true),
+    { text: "ordinary message", adminCommand: false });
 });

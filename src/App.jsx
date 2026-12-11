@@ -93,7 +93,7 @@ import { clearGoogleSessionRecovery, readGoogleSessionRecovery, saveGoogleSessio
 import { recoveryStep } from "./crypto/recovery-diagnostics.js";
 import { automaticPasswordRecovery } from "./crypto/automatic-password-recovery.js";
 import { writeAlphaTextMessage } from "./crypto/alpha-message.js";
-import { isAlphaCommand, resolveAlphaCommand } from "./crypto/alpha-command.js";
+import { encodeAlphaAnnouncement, isAlphaCommand, resolveAlphaCommand } from "./crypto/alpha-command.js";
 import { signOutCurrentSession } from "./utils/accountSessions.js";
 import { bootstrapFreshSession, isTransientSessionError, validateSessionUser } from "./utils/sessionBootstrap.js";
 import {
@@ -4328,7 +4328,7 @@ export default function App() {
         if (command.handled) return;
         actionCompleted = command.actionCompleted;
         if (actionCompleted) setMessage("");
-        const text = command.text;
+        const text = actionCompleted ? encodeAlphaAnnouncement(command.text) : command.text;
         await writeAlphaTextMessage({ channelId: activeChannel, messageId: ref.id, userId: sessionUserId, text }, {
           readCurrentVersion: async (channel) => {
             const channelRef = doc(db, "crypto-channel-keys", channel);

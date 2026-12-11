@@ -22,7 +22,7 @@ import AudioPlayer from "./AudioPlayer.jsx";
 import PollCard from "./PollCard.jsx";
 import { getFileKind, getImagePreviewUrl } from "./FilePreviewModal.jsx";
 import { formatDayLabel, dayKey, formatTime } from "../utils/format.js";
-import { getProfileName, normalizeName } from "../utils/names.js";
+import { getProfileName, normalizeName, isAdminEmail, isDeveloperEmail } from "../utils/names.js";
 import {
   getReplyPreview,
   renderMessageText,
@@ -30,11 +30,12 @@ import {
 } from "../utils/messages.jsx";
 import { formatDuration } from "../utils/format.js";
 import { readAlphaTextMessage } from "../crypto/alpha-message.js";
+import { decodeAlphaAnnouncement } from "../crypto/alpha-command.js";
 
 const REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 const MESSAGE_TEXT_CHUNK_SIZE = 300;
 
-function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration }) {
+function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, profiles, sessionUserId, knownNames }) {
   const [text, setText] = useState(null);
   useEffect(() => {
     let cancelled = false;
@@ -44,7 +45,12 @@ function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration })
       .catch(() => { if (!cancelled) setText(null); });
     return () => { cancelled = true; };
   }, [channelId, item.id, item.userId, item.encrypted, getChannelKey, keyringGeneration]);
-  return <div className="message-text"><p>{text === null ? "Encrypted message unavailable." : text}</p></div>;
+  const sender = profiles[item.userId];
+  const privileged = sender?.isAdmin === true || sender?.isDeveloper === true ||
+    isAdminEmail(sender?.email || "") || isDeveloperEmail(sender?.email || "");
+  const decoded = decodeAlphaAnnouncement(text, privileged);
+  return <div className="message-text"><p>{text === null ? "Encrypted message unavailable." :
+    decoded.adminCommand ? renderMessageText(decoded.text, profiles, true, sessionUserId, null, knownNames) : decoded.text}</p></div>;
 }
 
 const MessageItem = memo(function MessageItem({
@@ -428,7 +434,8 @@ const MessageItem = memo(function MessageItem({
         )
       ) : item.encrypted ? (
         <EncryptedMessage key={JSON.stringify([channelId, item.id, item.userId, item.encrypted.keyVersion, item.encrypted.iv, item.encrypted.ciphertext, keyringGeneration])}
-          item={item} channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration} />
+          item={item} channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration}
+          profiles={profiles} sessionUserId={sessionUserId} knownNames={knownNames} />
       ) : item.type === "game_session_card" ? (
         <GameSessionCard data={item} sessionUserId={sessionUserId} sessionUserName={activeName} onRsvp={(status, customText) => handleRsvp(item.id, status, customText)} onJoinGroupCall={joinGroupCall} />
       ) : item.type === "poll" ? (

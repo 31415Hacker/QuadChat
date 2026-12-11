@@ -1,4 +1,17 @@
 const COMMANDS = new Set(["?mute", "?unmute", "?mute-v", "?mute-vt", "?warn", "?unwarn", "?purge", "?admin", "?developer"]);
+const ANNOUNCEMENT_PREFIX = "\u001eQA1:";
+
+export function encodeAlphaAnnouncement(text) {
+  if (typeof text !== "string" || !text.trim()) throw new Error("Command notification unavailable.");
+  return ANNOUNCEMENT_PREFIX + text;
+}
+
+export function decodeAlphaAnnouncement(text, privilegedSender) {
+  if (privilegedSender && typeof text === "string" && text.startsWith(ANNOUNCEMENT_PREFIX)) {
+    return { text: text.slice(ANNOUNCEMENT_PREFIX.length), adminCommand: true };
+  }
+  return { text, adminCommand: false };
+}
 
 // Only recognized commands execute actions. Other question-mark-prefixed text
 // remains a normal encrypted message, as it is in the non-alpha composer.
