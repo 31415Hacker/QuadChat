@@ -89,7 +89,7 @@ test("accepts an audio WebM when Cloudinary omits audio stream details", async (
 test("encrypted uploads accept only anonymous ciphertext metadata and account for chunk authentication tags", async () => {
   Object.assign(process.env, { VITE_CLOUDINARY_CLOUD_NAME: "cloud", VITE_CLOUDINARY_UPLOAD_PRESET: "preset", CLOUDINARY_API_KEY: "key", CLOUDINARY_API_SECRET: "secret" });
   const request = { method: "POST", headers: { authorization: "Bearer token" },
-    body: { kind: "encrypted", fileName: "encrypted.bin", fileType: "application/octet-stream",
+    body: { kind: "encrypted", fileName: "encrypted.dat", fileType: "application/octet-stream",
       fileSize: 50 * 1024 * 1024 + 13 * 16 } };
   const signed = response();
   await handleCloudinarySignature(request, signed, { auth, store });
@@ -101,6 +101,7 @@ test("encrypted uploads accept only anonymous ciphertext metadata and account fo
   assert.equal(signed.body.signature, expected);
   for (const bad of [
     { fileName: "secret-photo.png" }, { fileType: "image/png" },
+    { fileName: "encrypted.bin" },
     { fileSize: request.body.fileSize + 1 }, { workerVerified: true }
   ]) {
     const rejected = response();

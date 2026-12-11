@@ -71,7 +71,10 @@ function validateUpload(metadata) {
   }
 
   if (kind === "encrypted") {
-    if (fileType !== "application/octet-stream" || fileName !== "encrypted.bin" || metadata.workerVerified === true) {
+    // Cloudinary rejects the .bin extension for raw uploads ("resources with
+    // extension bin are not allowed"), so ciphertext uses a neutral binary
+    // extension instead.
+    if (fileType !== "application/octet-stream" || fileName !== "encrypted.dat" || metadata.workerVerified === true) {
       return "Invalid encrypted upload.";
     }
   } else if (kind === "profile") {

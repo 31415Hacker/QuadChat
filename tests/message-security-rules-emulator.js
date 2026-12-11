@@ -64,7 +64,7 @@ assert.equal((await fire("messages/group/messages/alpha-dual", "PATCH", { fields
   "encrypted payload cannot include plaintext");
 const mediaKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 const mediaContext = { channelId: "group", keyVersion: 4, cloudName: "fixture" };
-const mediaUrl = "https://res.cloudinary.com/fixture/raw/authenticated/s--AbCd1234--/v1/encrypted.bin";
+const mediaUrl = "https://res.cloudinary.com/fixture/raw/authenticated/s--AbCd1234--/v1/encrypted.dat";
 let encryptedBlob;
 const audioFixture = new File(["voice fixture"], "Voice message.webm", { type: "audio/webm" });
 const attachment = await createAlphaAttachment(audioFixture, mediaKey, mediaContext, async (blob) => {

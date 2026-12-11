@@ -3883,7 +3883,8 @@ export default function App() {
         channelId: channel, keyVersion: version, cloudName: import.meta.env.VITE_CLOUDINARY_CLOUD_NAME
       }, async (ciphertext) => {
         if (auth.currentUser?.uid !== uid || activeChannelRef.current !== channel) throw new Error("Upload cancelled.");
-        return uploadToCloudinary(new File([ciphertext], "encrypted.bin", { type: "application/octet-stream" }),
+        // .dat: Cloudinary rejects the .bin extension for raw uploads.
+        return uploadToCloudinary(new File([ciphertext], "encrypted.dat", { type: "application/octet-stream" }),
           "encrypted", { resourceType: "raw" });
       });
       attachments.push(attachment);
