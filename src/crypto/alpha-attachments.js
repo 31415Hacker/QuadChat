@@ -41,6 +41,51 @@ export function alphaMediaBlobType(name, type) {
   return "application/octet-stream";
 }
 
+const MEDIA_SNIFF_BYTES = 64;
+
+function asciiAt(bytes, start, end) {
+  return bytes.length >= end ? String.fromCharCode(...bytes.subarray(start, end)) : "";
+}
+
+// The container, not the sender's MIME label, decides which demuxer a media
+// element uses. Chrome only demuxes ISO base media (MP4/MOV/M4A/3GP) when the
+// blob is typed video/mp4 - a video/quicktime blob leaves the player stuck at
+// 0:00 with no error event, so quicktime-branded files are served as mp4.
+export function resolveMediaType(header, name, declaredType) {
+  const declared = String(declaredType || "").toLowerCase().split(";")[0].trim();
+  const bytes = header instanceof Uint8Array ? header : new Uint8Array(header || []);
+  const startsWith = (...signature) => bytes.length >= signature.length &&
+    signature.every((value, index) => bytes[index] === value);
+
+  if (asciiAt(bytes, 4, 8) === "ftyp") {
+    if (declared.startsWith("image/")) return alphaMediaBlobType(name, declared);
+    const brand = asciiAt(bytes, 8, 12);
+    if (/^M4[ABP]/.test(brand)) return "audio/mp4";
+    return declared.startsWith("audio/") ? "audio/mp4" : "video/mp4";
+  }
+  if (startsWith(0x1a, 0x45, 0xdf, 0xa3)) return declared.startsWith("audio/") ? "audio/webm" : "video/webm";
+  if (startsWith(0x4f, 0x67, 0x67, 0x53)) return declared.startsWith("video/") ? "video/ogg" : "audio/ogg";
+  if (asciiAt(bytes, 0, 4) === "RIFF") {
+    const format = asciiAt(bytes, 8, 12);
+    if (format === "WAVE") return "audio/wav";
+    if (format === "WEBP") return "image/webp";
+    if (format === "AVI ") return "video/x-msvideo";
+  }
+  if (startsWith(0x66, 0x4c, 0x61, 0x43)) return "audio/flac";
+  if (startsWith(0x89, 0x50, 0x4e, 0x47)) return "image/png";
+  if (startsWith(0xff, 0xd8, 0xff)) return "image/jpeg";
+  if (asciiAt(bytes, 0, 4) === "GIF8") return "image/gif";
+  if (startsWith(0x49, 0x44, 0x33)) return "audio/mpeg";
+  if (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) {
+    return (bytes[1] & 0x06) === 0 ? "audio/aac" : "audio/mpeg";
+  }
+  return alphaMediaBlobType(name, declared);
+}
+
+export function mediaTypeHeader(blob) {
+  return blob.slice(0, MEDIA_SNIFF_BYTES).arrayBuffer().then((buffer) => new Uint8Array(buffer));
+}
+
 function allowedMetadata(name, type) {
   return typeof name === "string" && name.length > 0 && name.length <= 255 &&
     !BLOCKED_EXTENSION.test(name) && typeof type === "string" && type.length <= 255 &&

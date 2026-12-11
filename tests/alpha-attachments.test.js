@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
-import { createAlphaAttachment, fetchAlphaCiphertext, openAlphaAttachment, isAlphaCiphertextUrl, safeAlphaMediaType, alphaMediaBlobType, validateAlphaFile } from "../src/crypto/alpha-attachments.js";
+import { createAlphaAttachment, fetchAlphaCiphertext, openAlphaAttachment, isAlphaCiphertextUrl, safeAlphaMediaType, alphaMediaBlobType, mediaTypeHeader, resolveMediaType, validateAlphaFile } from "../src/crypto/alpha-attachments.js";
 import { MEDIA_CHUNK_SIZE } from "../src/crypto/primitives.js";
 import { encodeAlphaMediaMessage, decodeAlphaMediaMessage } from "../src/crypto/alpha-media-message.js";
 import { readAlphaTextMessage, writeAlphaTextMessage } from "../src/crypto/alpha-message.js";
@@ -90,6 +90,34 @@ test("ciphertext fetching is bounded and active file types are not previewed", a
   assert.equal(blob.size, 17);
   await assert.rejects(fetchAlphaCiphertext(makeUrl(0), 17, async () => new Response(new Uint8Array(18))));
   await assert.rejects(fetchAlphaCiphertext(makeUrl(0), 17, async () => new Response(new Uint8Array(16))));
+});
+
+test("decrypted media type comes from the container, not the sender's label", async () => {
+  const header = (bytes) => Uint8Array.from([...new Array(16).fill(0), ...bytes]);
+  const ftyp = (brand) => {
+    const bytes = new Uint8Array(16);
+    bytes.set([0x66, 0x74, 0x79, 0x70], 4);
+    bytes.set([...brand].map((character) => character.charCodeAt(0)), 8);
+    return bytes;
+  };
+  // QuickTime-branded ISO media stalls Chrome's player at 0:00 when typed
+  // video/quicktime; the mp4 demuxer handles the same bytes.
+  assert.equal(resolveMediaType(ftyp("qt  "), "clip.mov", "video/quicktime"), "video/mp4");
+  assert.equal(resolveMediaType(ftyp("isom"), "clip.mp4", "video/quicktime"), "video/mp4");
+  assert.equal(resolveMediaType(ftyp("mp42"), "clip.bin", "application/octet-stream"), "video/mp4");
+  assert.equal(resolveMediaType(ftyp("M4A "), "voice.m4a", "audio/mp4"), "audio/mp4");
+  assert.equal(resolveMediaType(ftyp("avif"), "photo.avif", "image/avif"), "image/avif");
+  assert.equal(resolveMediaType(Uint8Array.from([0x1a, 0x45, 0xdf, 0xa3]), "voice.webm", "audio/webm"), "audio/webm");
+  assert.equal(resolveMediaType(Uint8Array.from([0x4f, 0x67, 0x67, 0x53]), "clip.ogv", "video/ogg"), "video/ogg");
+  assert.equal(resolveMediaType(Uint8Array.from([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x41, 0x56, 0x45]), "a.wav", ""), "audio/wav");
+  assert.equal(resolveMediaType(Uint8Array.from([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]), "a.webp", ""), "image/webp");
+  assert.equal(resolveMediaType(Uint8Array.from([0x89, 0x50, 0x4e, 0x47]), "p.bin", "application/octet-stream"), "image/png");
+  assert.equal(resolveMediaType(Uint8Array.from([0x49, 0x44, 0x33]), "song.bin", ""), "audio/mpeg");
+  // Unknown containers still fall back to the extension/declared type.
+  assert.equal(resolveMediaType(new Uint8Array(0), "clip.mov", "video/quicktime"), "video/quicktime");
+  assert.equal(resolveMediaType(new Uint8Array(0), "notes.txt", "text/plain"), "application/octet-stream");
+  const sniffed = await mediaTypeHeader(new Blob([ftyp("qt  "), new Uint8Array(100)]));
+  assert.equal(resolveMediaType(sniffed, "clip.mov", "video/quicktime"), "video/mp4");
 });
 
 test("four maximum-size file manifests fit within the encrypted message limit", () => {

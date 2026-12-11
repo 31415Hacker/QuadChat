@@ -34,7 +34,7 @@ import { readAlphaTextMessage } from "../crypto/alpha-message.js";
 import { decodeAlphaAnnouncement } from "../crypto/alpha-command.js";
 import { decodeAlphaReply, encodeAlphaReply } from "../crypto/alpha-reply.js";
 import { decodeAlphaMediaMessage } from "../crypto/alpha-media-message.js";
-import { alphaMediaBlobType, fetchAlphaCiphertext, openAlphaAttachment, validateAlphaAttachment } from "../crypto/alpha-attachments.js";
+import { alphaMediaBlobType, fetchAlphaCiphertext, mediaTypeHeader, openAlphaAttachment, resolveMediaType, validateAlphaAttachment } from "../crypto/alpha-attachments.js";
 
 const REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 const MESSAGE_TEXT_CHUNK_SIZE = 300;
@@ -54,7 +54,8 @@ async function decryptAttachment(attachment, { channelId, getChannelKey }) {
   if (!key) throw new Error("Encrypted channel key unavailable.");
   const blob = await openAlphaAttachment(attachment, key, context, (location) =>
     fetchAlphaCiphertext(location, ciphertextSize(attachment.manifest)));
-  return new Blob([blob], { type: alphaMediaBlobType(attachment.name, attachment.type) });
+  const header = await mediaTypeHeader(blob);
+  return new Blob([blob], { type: resolveMediaType(header, attachment.name, attachment.type) });
 }
 
 function saveBlob(blob, name) {
@@ -79,14 +80,18 @@ async function downloadEncryptedAttachments(attachments, { channelId, getChannel
 
 function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGeneration, voice, onPreviewFile }) {
   const [url, setUrl] = useState("");
+  const [mediaType, setMediaType] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [playbackError, setPlaybackError] = useState(false);
   const urlRef = useRef("");
+  const videoRef = useRef(null);
+  const watchdogRef = useRef(0);
   const generationRef = useRef(0);
   useEffect(() => {
     const generation = ++generationRef.current;
     setUrl("");
+    setMediaType("");
     setError(false);
     setPlaybackError(false);
     return () => {
@@ -96,8 +101,22 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
     };
   }, [attachment, channelId, keyringGeneration]);
 
-  const type = alphaMediaBlobType(attachment?.name, attachment?.type);
+  const declaredType = alphaMediaBlobType(attachment?.name, attachment?.type);
+  const type = mediaType || declaredType;
   const kind = getFileKind({ name: attachment?.name, type });
+
+  // Some formats (notably H.265 in an MP4 container) never fire an error event:
+  // the player just never loads a frame. Watching readyState keeps the message
+  // from turning into a silently dead <video> the recipient cannot diagnose.
+  useEffect(() => {
+    if (!url || !type.startsWith("video/")) return undefined;
+    watchdogRef.current = setTimeout(() => {
+      const video = videoRef.current;
+      if (video && video.readyState >= 2 && video.videoWidth > 0) return;
+      setPlaybackError(true);
+    }, 8000);
+    return () => clearTimeout(watchdogRef.current);
+  }, [url, type]);
 
   async function open() {
     const generation = generationRef.current;
@@ -109,9 +128,11 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
       const next = URL.createObjectURL(safeBlob);
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
       urlRef.current = next;
+      setPlaybackError(false);
+      setMediaType(safeBlob.type || declaredType);
       setUrl(next);
       if (!voice && (kind === "image" || kind === "text" || kind === "document")) {
-        onPreviewFile?.({ url: next, name: attachment?.name, type });
+        onPreviewFile?.({ url: next, name: attachment?.name, type: safeBlob.type || declaredType });
       }
     } catch {
       if (generationRef.current === generation) setError(true);
@@ -126,11 +147,15 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
     <img src={url} alt={attachment?.name} />
   </button>;
   if (url && type.startsWith("video/")) return <>
-    <video className="message-video" controls preload="metadata" onError={() => setPlaybackError(true)}>
+    <video ref={videoRef} className="message-video" controls preload="metadata"
+      onLoadedData={() => clearTimeout(watchdogRef.current)}
+      onCanPlay={() => clearTimeout(watchdogRef.current)}
+      onError={() => { clearTimeout(watchdogRef.current); setPlaybackError(true); }}>
       <source src={url} type={type} />
     </video>
     {playbackError ? <span className="message-attachment-error" role="status">
-      This video can't play in this browser ({attachment?.type || "unknown format"}). Use Download in the ⋮ menu.
+      This video can't play in this browser ({type}). The clip may use a codec this browser doesn't support.
+      Use Download in the ⋮ menu to watch it locally.
     </span> : null}
   </>;
   if (url) return <button className={`message-file-link${kind === "document" ? " message-document-preview" : ""}`}
