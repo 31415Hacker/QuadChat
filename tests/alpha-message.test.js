@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
-import { writeAlphaTextMessage } from "../src/crypto/alpha-message.js";
+import { readAlphaTextMessage, writeAlphaTextMessage } from "../src/crypto/alpha-message.js";
 import { decryptMessage, importAesKey } from "../src/crypto/primitives.js";
 
 globalThis.crypto ??= webcrypto;
@@ -19,6 +19,12 @@ test("alpha text sends only ciphertext and binds it to message context", async (
   assert.deepEqual(Object.keys(record).sort(), ["encrypted", "userId"]);
   const context = new TextEncoder().encode(JSON.stringify(["quadchat-alpha-message-v1", "group", "message1", "alice", 4]));
   assert.equal(await decryptMessage(record.encrypted, key, context), input.text);
+  const load = (messageId, getChannelKey = async () => key) => readAlphaTextMessage({
+    channelId: input.channelId, messageId, userId: input.userId, encrypted: record.encrypted
+  }, { getChannelKey });
+  assert.equal(await load(input.messageId), input.text);
+  await assert.rejects(load("different-message"));
+  await assert.rejects(load(input.messageId, async () => null));
 });
 
 test("alpha text never writes when key resolution or encryption fails", async () => {

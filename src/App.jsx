@@ -198,6 +198,8 @@ export default function App() {
   const authFlowRef = useRef(false);
   const syncAuthRef = useRef(() => {});
   const alphaKeyringRef = useRef(null);
+  const [alphaKeyringGeneration, setAlphaKeyringGeneration] = useState(0);
+  const getAlphaChannelKey = useCallback((channel, version) => alphaKeyringRef.current.getChannelKey(channel, version), []);
   if (!alphaKeyringRef.current) {
     alphaKeyringRef.current = createRecoveryKeyring({
       loadSlots: (uid) => loadUserSlots(db, uid),
@@ -2211,6 +2213,7 @@ export default function App() {
     if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true") return;
     try {
       await alphaKeyringRef.current.unlockPassword(sessionUser.uid, passwordValue);
+      setAlphaKeyringGeneration((value) => value + 1);
     } catch (error) {
       setError(error?.code === "alpha-crypto-unsupported"
         ? "Signed in, but this browser does not support encrypted-key recovery."
@@ -2263,6 +2266,7 @@ export default function App() {
       const result = await response.json();
       wrappingKey = fromBase64(result.wrappingKey);
       await alphaKeyringRef.current.unlockGoogle(sessionUser.uid, wrappingKey);
+      setAlphaKeyringGeneration((value) => value + 1);
     } catch (error) {
       setError(error?.code === "alpha-crypto-unsupported"
         ? "Signed in, but this browser does not support encrypted-key recovery."
@@ -4879,6 +4883,8 @@ export default function App() {
                     </div>
                   ) : null}
                   <MessageList
+                    getChannelKey={getAlphaChannelKey}
+                    keyringGeneration={alphaKeyringGeneration}
                     activeChannel={activeChannel}
                     isCurrentUserDeveloper={isCurrentUserDeveloper}
                     isCurrentUserAdmin={isCurrentUserAdmin}

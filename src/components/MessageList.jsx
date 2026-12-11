@@ -29,9 +29,23 @@ import {
   safeUrl
 } from "../utils/messages.jsx";
 import { formatDuration } from "../utils/format.js";
+import { readAlphaTextMessage } from "../crypto/alpha-message.js";
 
 const REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 const MESSAGE_TEXT_CHUNK_SIZE = 300;
+
+function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration }) {
+  const [text, setText] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    setText(null);
+    readAlphaTextMessage({ channelId, messageId: item.id, userId: item.userId, encrypted: item.encrypted }, { getChannelKey })
+      .then((value) => { if (!cancelled) setText(value); })
+      .catch(() => { if (!cancelled) setText(null); });
+    return () => { cancelled = true; };
+  }, [channelId, item.id, item.userId, item.encrypted, getChannelKey, keyringGeneration]);
+  return <div className="message-text"><p>{text === null ? "Encrypted message unavailable." : text}</p></div>;
+}
 
 const MessageItem = memo(function MessageItem({
   item,
@@ -54,7 +68,10 @@ const MessageItem = memo(function MessageItem({
   handlePollVote,
   joinGroupCall,
   onJumpToMessage,
-  onPreviewFile
+  onPreviewFile,
+  channelId,
+  getChannelKey,
+  keyringGeneration
 }) {
   const [showReactions, setShowReactions] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
@@ -409,6 +426,8 @@ const MessageItem = memo(function MessageItem({
             />
           </a>
         )
+      ) : item.encrypted ? (
+        <EncryptedMessage key={`${channelId}:${item.id}:${item.encrypted.ciphertext}:${keyringGeneration}`} item={item} channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration} />
       ) : item.type === "game_session_card" ? (
         <GameSessionCard data={item} sessionUserId={sessionUserId} sessionUserName={activeName} onRsvp={(status, customText) => handleRsvp(item.id, status, customText)} onJoinGroupCall={joinGroupCall} />
       ) : item.type === "poll" ? (
@@ -480,7 +499,9 @@ const MessageList = memo(function MessageList({
   onPreviewFile,
   dmPartnerName,
   isDmChannel,
-  hasPinnedMessages
+  hasPinnedMessages,
+  getChannelKey,
+  keyringGeneration
 }) {
   const firstDayRef = useRef(null);
   useEffect(() => {
@@ -590,6 +611,9 @@ const MessageList = memo(function MessageList({
                   joinGroupCall={joinGroupCall}
                   onJumpToMessage={onJumpToMessage}
                   onPreviewFile={onPreviewFile}
+                  channelId={activeChannel}
+                  getChannelKey={getChannelKey}
+                  keyringGeneration={keyringGeneration}
                 />
             );
               })}
