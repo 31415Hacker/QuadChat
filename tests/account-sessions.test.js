@@ -110,6 +110,20 @@ test("a UID-approved new member receives a server-created profile before minting
   assert.equal(records.get("users/user-1").isAdmin, false);
 });
 
+test("new password members need a verified email before profile creation, existing members do not", async () => {
+  const records = new Map([["approved-users/user@example.com", { uid: "user-1", provider: "password" }]]);
+  const auth = { createCustomToken: async () => "token" };
+  const rtdb = { ref: () => ({ transaction: async (update) => ({ committed: !!update(null) }) }) };
+  const passwordIdentity = { ...identity, firebase: { sign_in_provider: "password" }, email_verified: false };
+  await assert.rejects(mintFreshSession({ identity: passwordIdentity, auth, db: mockDb(records), rtdb, nowSeconds: now }),
+    (error) => error.code === "email-verification-required");
+  assert.equal(records.has("users/user-1"), false);
+  await mintFreshSession({ identity: { ...passwordIdentity, email_verified: true }, auth, db: mockDb(records), rtdb, nowSeconds: now });
+  assert.equal(records.has("users/user-1"), true);
+  const existing = new Map([["approved-users/user@example.com", { uid: "user-1", provider: "password" }], ["users/user-1", {}]]);
+  await mintFreshSession({ identity: passwordIdentity, auth, db: mockDb(existing), rtdb, nowSeconds: now });
+});
+
 test("new member bootstrap respects the signup kill switch", async () => {
   const records = new Map([["approved-users/user@example.com", { uid: "user-1" }], ["settings/app", { signupEnabled: false }]]);
   await assert.rejects(mintFreshSession({

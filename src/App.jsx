@@ -2743,6 +2743,10 @@ export default function App() {
         setPassword("");
         setSignupCode("");
       } catch (firebaseError) {
+        if (firebaseError?.code === "verification/email-sent" || firebaseError?.code === "verification/send-failed") {
+          setAuthView("signin");
+          setSignupCode("");
+        }
         setError(getAuthErrorMessage(firebaseError));
         setSignupTurnstileToken("");
         setCaptchaRefreshKey((key) => key + 1);

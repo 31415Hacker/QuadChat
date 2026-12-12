@@ -103,26 +103,7 @@ export default async function handler(req, res) {
         displayName
       });
 
-      const profileData = {
-        id: created.uid,
-        email,
-        displayName: normalizeDisplayName(displayName, email),
-        photoURL: "",
-        role: "member",
-        isAdmin: false,
-        isDeveloper: false,
-        bio: "",
-        schedule: {
-          timezone: "UTC",
-          overrides: []
-        },
-        status: { mode: "active", text: "", scheduledBusy: [] },
-        updatedAt: FieldValue.serverTimestamp(),
-        approvedAt: FieldValue.serverTimestamp()
-      };
-
       await Promise.all([
-        db.doc(`users/${created.uid}`).set(profileData),
         db.doc(`approved-users/${email}`).set({
           email,
           displayName,

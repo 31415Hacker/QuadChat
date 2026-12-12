@@ -463,6 +463,7 @@ service cloud.firestore {
           (isAdmin() || isDeveloper()) || (
             isApprovedSignup() &&
             userId == request.auth.uid &&
+            request.auth.token.email_verified == true &&
              !request.resource.data.keys().hasAny(["muted", "mutedUntil", "mutedBy", "mutedUpdatedAt", "spamMuteLevel", "voiceMuted", "voiceMutedUntil", "voiceMutedBy", "voiceMutedUpdatedAt", "voiceMutedTemporary", "voiceMutedTemporaryUntil", "voiceMutedTemporaryBy", "voiceMutedTemporaryUpdatedAt"])
             && (!("isAdmin" in request.resource.data) || request.resource.data.isAdmin == false)
             && (!("isDeveloper" in request.resource.data) || request.resource.data.isDeveloper == false)

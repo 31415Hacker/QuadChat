@@ -103,6 +103,11 @@ export async function mintFreshSession({ identity, userAgent, auth, db, rtdb, no
       throw Object.assign(new Error("An active, approved membership is required."), { status: 403 });
     }
     if (!profile.exists) {
+      if (approval.data().provider === "password" && identity.email_verified !== true) {
+        throw Object.assign(new Error("Verify your email before signing in."), {
+          status: 403, code: "email-verification-required"
+        });
+      }
       if (settings.exists && settings.data().signupEnabled === false) {
         throw Object.assign(new Error("Signup is currently disabled."), { status: 403 });
       }
@@ -198,7 +203,9 @@ export default async function handler(req, res) {
     }
     return res.status(400).json({ error: "Invalid action" });
   } catch (error) {
-    if (error.status === 401 || error.status === 403 || error.status === 409) return res.status(error.status).json({ error: error.message });
+    if (error.status === 401 || error.status === 403 || error.status === 409) {
+      return res.status(error.status).json({ error: error.message, ...(error.code === "email-verification-required" ? { code: error.code } : {}) });
+    }
     console.error("[SESSIONS] Request failed", error);
     return res.status(500).json({ error: "Could not manage sessions." });
   }

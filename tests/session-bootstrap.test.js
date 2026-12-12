@@ -31,6 +31,23 @@ test("fresh login exchanges and validates a session-bound identity", async () =>
   assert.equal(await bootstrapFreshSession(auth, db, fresh, deps), bound);
 });
 
+test("unverified new members receive a verification email before sign-out", async () => {
+  for (const fails of [false, true]) {
+    const { auth, deps, wasSignedOut } = setup();
+    let sent = false;
+    deps.fetch = async () => ({ ok: false, status: 403, json: async () => ({ code: "email-verification-required" }) });
+    deps.sendEmailVerification = async (user) => {
+      assert.equal(user, fresh);
+      sent = true;
+      if (fails) throw new Error("mail unavailable");
+    };
+    await assert.rejects(bootstrapFreshSession(auth, db, fresh, deps),
+      (error) => error.code === (fails ? "verification/send-failed" : "verification/email-sent"));
+    assert.equal(sent, true);
+    assert.equal(wasSignedOut(), true);
+  }
+});
+
 test("rejected mint, mismatched claim, and denied validation fail closed", async () => {
   for (const failure of ["mint", "claim", "profile"]) {
     const { auth, deps, wasSignedOut } = setup();

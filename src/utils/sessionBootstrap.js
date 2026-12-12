@@ -1,4 +1,4 @@
-import { signInWithCustomToken, signOut } from "firebase/auth";
+import { sendEmailVerification, signInWithCustomToken, signOut } from "firebase/auth";
 import { doc, getDocFromServer } from "firebase/firestore";
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -55,7 +55,18 @@ export async function bootstrapFreshSession(auth, db, freshUser, dependencies = 
       body: JSON.stringify({ action: "register" })
     });
     const result = await response.json();
-    if (!response.ok) throw Object.assign(new Error(result.error || "Could not create a session. Please sign in again."), { status: response.status });
+    if (!response.ok) {
+      if (result.code === "email-verification-required") {
+        try {
+          await (dependencies.sendEmailVerification || sendEmailVerification)(freshUser);
+          throw Object.assign(new Error("We sent you a verification email. Open the link, then sign in again."), { code: "verification/email-sent" });
+        } catch (error) {
+          if (error.code === "verification/email-sent") throw error;
+          throw Object.assign(new Error("Please verify your email. We couldn't send the link; try signing in again later."), { code: "verification/send-failed" });
+        }
+      }
+      throw Object.assign(new Error(result.error || "Could not create a session. Please sign in again."), { status: response.status });
+    }
     if (typeof result.customToken !== "string" || typeof result.sessionId !== "string" || !SESSION_ID.test(result.sessionId)) {
       throw new Error("Invalid session response. Please sign in again.");
     }
