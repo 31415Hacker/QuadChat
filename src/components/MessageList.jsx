@@ -35,6 +35,7 @@ import { decodeAlphaAnnouncement } from "../crypto/alpha-command.js";
 import { decodeAlphaReply, encodeAlphaReply } from "../crypto/alpha-reply.js";
 import { decodeAlphaMediaMessage } from "../crypto/alpha-media-message.js";
 import { alphaMediaBlobType, fetchAlphaCiphertext, mediaTypeHeader, openAlphaAttachment, resolveMediaType, validateAlphaAttachment } from "../crypto/alpha-attachments.js";
+import { formatMediaSize, shouldAutoLoadMedia } from "../utils/mediaAutoLoad.js";
 
 const REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 const MESSAGE_TEXT_CHUNK_SIZE = 300;
@@ -78,13 +79,16 @@ async function downloadEncryptedAttachments(attachments, { channelId, getChannel
   }
 }
 
-function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGeneration, voice, onPreviewFile }) {
+function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGeneration, voice, onPreviewFile, autoLoadMedia, mediaQuality }) {
   const [url, setUrl] = useState("");
   const [mediaType, setMediaType] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [playbackError, setPlaybackError] = useState(false);
+  const [inView, setInView] = useState(false);
   const urlRef = useRef("");
+  const anchorRef = useRef(null);
+  const attemptRef = useRef(false);
   const videoRef = useRef(null);
   const watchdogRef = useRef(0);
   const generationRef = useRef(0);
@@ -94,6 +98,8 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
     setMediaType("");
     setError(false);
     setPlaybackError(false);
+    setInView(false);
+    attemptRef.current = false;
     return () => {
       if (generationRef.current === generation) generationRef.current++;
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
@@ -104,6 +110,35 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
   const declaredType = alphaMediaBlobType(attachment?.name, attachment?.type);
   const type = mediaType || declaredType;
   const kind = getFileKind({ name: attachment?.name, type });
+  const mediaKind = kind === "image" ? "image" : type.startsWith("video/") ? "video" : "";
+  const declaredSize = Number(attachment?.manifest?.size);
+  const autoLoadEligible = !voice && Boolean(mediaKind) && shouldAutoLoadMedia({
+    enabled: autoLoadMedia, quality: mediaQuality, kind: mediaKind, size: declaredSize
+  });
+
+  // Only media that actually scrolls into view consumes the connection budget;
+  // long histories stay inert until the reader reaches them.
+  useEffect(() => {
+    if (!autoLoadEligible || inView) return undefined;
+    const node = anchorRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      setInView(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      setInView(true);
+    }, { rootMargin: "200px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [autoLoadEligible, inView]);
+
+  useEffect(() => {
+    if (!autoLoadEligible || !inView || attemptRef.current) return;
+    attemptRef.current = true;
+    open(false);
+  }, [autoLoadEligible, inView]);
 
   // Some formats (notably H.265 in an MP4 container) never fire an error event:
   // the player just never loads a frame. Watching readyState keeps the message
@@ -118,7 +153,7 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
     return () => clearTimeout(watchdogRef.current);
   }, [url, type]);
 
-  async function open() {
+  async function open(preview = true) {
     const generation = generationRef.current;
     setBusy(true);
     setError(false);
@@ -131,7 +166,7 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
       setPlaybackError(false);
       setMediaType(safeBlob.type || declaredType);
       setUrl(next);
-      if (!voice && (kind === "image" || kind === "text" || kind === "document")) {
+      if (preview && !voice && (kind === "image" || kind === "text" || kind === "document")) {
         onPreviewFile?.({ url: next, name: attachment?.name, type: safeBlob.type || declaredType });
       }
     } catch {
@@ -162,16 +197,20 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
     type="button" onClick={() => onPreviewFile?.({ url, name: attachment?.name, type })}>
     <FileText size={18} aria-hidden="true" /><span>{attachment?.name}</span>
   </button>;
-  return <div className="message-attachments">
-    <button className="message-file-link" type="button" onClick={open} disabled={busy}>
-      {busy ? <LoaderCircle size={18} aria-hidden="true" /> : <FileText size={18} aria-hidden="true" />}
-      <span>{busy ? "Decrypting…" : voice ? "Load voice message" : `Open ${attachment?.name || "attachment"}`}</span>
+  return <div className="message-attachments" ref={anchorRef}>
+    <button className="message-file-link" type="button" onClick={() => open(true)} disabled={busy}>
+      {busy ? <LoaderCircle size={18} aria-hidden="true" /> : mediaKind === "image" ? <Image size={18} aria-hidden="true" /> : <FileText size={18} aria-hidden="true" />}
+      <span>{busy
+        ? "Decrypting…"
+        : mediaKind && Number.isFinite(declaredSize) && declaredSize > 0
+          ? `Load ${mediaKind} · ${formatMediaSize(declaredSize)}`
+          : voice ? "Load voice message" : `Open ${attachment?.name || "attachment"}`}</span>
     </button>
     {error ? <span className="message-attachment-error" role="status">Could not decrypt attachment.</span> : null}
   </div>;
 }
 
-function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, profiles, sessionUserId, knownNames, onJumpToMessage, onPreviewFile, onMedia }) {
+function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, profiles, sessionUserId, knownNames, onJumpToMessage, onPreviewFile, onMedia, autoLoadMedia, mediaQuality }) {
   const [text, setText] = useState(null);
   const onMediaRef = useRef(onMedia);
   onMediaRef.current = onMedia;
@@ -212,7 +251,7 @@ function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, p
     </div> : null}
     {text?.attachments?.map((attachment, index) => <EncryptedAttachment key={index} attachment={attachment}
       channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration} voice={text.voice}
-      onPreviewFile={onPreviewFile} />)}
+      onPreviewFile={onPreviewFile} autoLoadMedia={autoLoadMedia} mediaQuality={mediaQuality} />)}
     {text === null && !item.pending ? <div className="message-text"><p>Encrypted message unavailable.</p></div>
       : text === null && pendingPlaintext ? <div className="message-text"><p>
         {renderMessageText(pendingPlaintext, profiles, false, sessionUserId, null, knownNames)}
@@ -247,7 +286,9 @@ const MessageItem = memo(function MessageItem({
   onPreviewFile,
   channelId,
   getChannelKey,
-  keyringGeneration
+  keyringGeneration,
+  autoLoadMedia,
+  mediaQuality
 }) {
   const [showReactions, setShowReactions] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
@@ -255,6 +296,7 @@ const MessageItem = memo(function MessageItem({
   const [downloadError, setDownloadError] = useState(false);
   const [encryptedAttachments, setEncryptedAttachments] = useState(null);
   const [visibleTextLength, setVisibleTextLength] = useState(MESSAGE_TEXT_CHUNK_SIZE);
+  const [revealedMedia, setRevealedMedia] = useState({});
   const reactionPickerRef = useRef(null);
 
   useEffect(() => {
@@ -270,6 +312,19 @@ const MessageItem = memo(function MessageItem({
     } catch {
       setDownloadError(true);
     }
+  }
+
+  // Uploads made before the size field existed have no budget to compare
+  // against, so they keep auto-loading instead of turning into dead buttons.
+  function plainMediaAutoLoads(attachment, mediaKind) {
+    if (!autoLoadMedia) return false;
+    const bytes = Number(attachment?.size);
+    if (!Number.isFinite(bytes) || bytes <= 0) return true;
+    return shouldAutoLoadMedia({ enabled: true, quality: mediaQuality, kind: mediaKind, size: bytes });
+  }
+
+  function revealMedia(key) {
+    setRevealedMedia((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
   }
 
   useEffect(() => {
@@ -541,25 +596,49 @@ const MessageItem = memo(function MessageItem({
                 <span>{attachment?.name || "Attachment"}</span>
               </span>
             ) : attachment && getFileKind(attachment) === "image" ? (
-              <button
-                className="message-image-link message-preview-button"
-                key={attachment.path || attachment.url}
-                onClick={() => onPreviewFile(attachment)}
-                type="button"
-              >
-                <img src={getImagePreviewUrl(attachment.url)} alt={attachment.name} />
-              </button>
+              plainMediaAutoLoads(attachment, "image") || revealedMedia[attachment.path || attachment.url] ? (
+                <button
+                  className="message-image-link message-preview-button"
+                  key={attachment.path || attachment.url}
+                  onClick={() => onPreviewFile(attachment)}
+                  type="button"
+                >
+                  <img src={getImagePreviewUrl(attachment.url)} alt={attachment.name} />
+                </button>
+              ) : (
+                <button
+                  className="message-file-link"
+                  key={attachment.path || attachment.url}
+                  onClick={() => revealMedia(attachment.path || attachment.url)}
+                  type="button"
+                >
+                  <Image size={18} aria-hidden="true" />
+                  <span>{Number(attachment.size) > 0 ? `Load image · ${formatMediaSize(attachment.size)}` : "Load image"}</span>
+                </button>
+              )
             ) : attachment && typeof attachment.type === "string" && attachment.type.startsWith("video/") ? (
-              <video
-                controls
-                className="message-video"
-                key={attachment.path || attachment.url}
-              >
-                <source
-                  src={safeUrl(attachment.url)}
-                  type={attachment.type}
-                />
-              </video>
+              plainMediaAutoLoads(attachment, "video") || revealedMedia[attachment.path || attachment.url] ? (
+                <video
+                  controls
+                  className="message-video"
+                  key={attachment.path || attachment.url}
+                >
+                  <source
+                    src={safeUrl(attachment.url)}
+                    type={attachment.type}
+                  />
+                </video>
+              ) : (
+                <button
+                  className="message-file-link"
+                  key={attachment.path || attachment.url}
+                  onClick={() => revealMedia(attachment.path || attachment.url)}
+                  type="button"
+                >
+                  <FileText size={18} aria-hidden="true" />
+                  <span>{Number(attachment.size) > 0 ? `Load video · ${formatMediaSize(attachment.size)}` : "Load video"}</span>
+                </button>
+              )
             ) : attachment && typeof attachment.type === "string" && attachment.type.startsWith("audio/") ? (
               <AudioPlayer
                 key={attachment.path || attachment.url}
@@ -645,7 +724,8 @@ const MessageItem = memo(function MessageItem({
         <EncryptedMessage key={JSON.stringify([channelId, item.id, item.userId, item.encrypted.keyVersion, item.encrypted.iv, item.encrypted.ciphertext, keyringGeneration])}
           item={item} channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration}
           profiles={profiles} sessionUserId={sessionUserId} knownNames={knownNames} onJumpToMessage={onJumpToMessage}
-          onPreviewFile={onPreviewFile} onMedia={setEncryptedAttachments} />
+          onPreviewFile={onPreviewFile} onMedia={setEncryptedAttachments}
+          autoLoadMedia={autoLoadMedia} mediaQuality={mediaQuality} />
       ) : item.type === "game_session_card" ? (
         <GameSessionCard data={item} sessionUserId={sessionUserId} sessionUserName={activeName} onRsvp={(status, customText) => handleRsvp(item.id, status, customText)} onJoinGroupCall={joinGroupCall} />
       ) : item.type === "poll" ? (
@@ -719,7 +799,9 @@ const MessageList = memo(function MessageList({
   isDmChannel,
   hasPinnedMessages,
   getChannelKey,
-  keyringGeneration
+  keyringGeneration,
+  autoLoadMedia,
+  mediaQuality
 }) {
   const firstDayRef = useRef(null);
   useEffect(() => {
@@ -832,6 +914,8 @@ const MessageList = memo(function MessageList({
                   channelId={activeChannel}
                   getChannelKey={getChannelKey}
                   keyringGeneration={keyringGeneration}
+                  autoLoadMedia={autoLoadMedia}
+                  mediaQuality={mediaQuality}
                 />
             );
               })}

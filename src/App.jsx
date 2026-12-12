@@ -111,6 +111,16 @@ import { createDefaultSchedule, normalizeSchedule } from "./utils/schedule.js";
 import { startCallRingtone, stopCallRingtone, unlockCallAudio, resumeCallAudio, setCallSoundPreference } from "./utils/callRingtone.js";
 import { playDmReceiveSound, setDmSoundPreference } from "./utils/dmSound.js";
 import { getStoredNoiseMode, NOISE_MODES } from "./utils/noiseSuppression.js";
+import {
+  connectionInfo,
+  connectionQualityFor,
+  detectConnectionQuality,
+  readAutoLoadMediaPreference,
+  readMediaQualityPreference,
+  resolveMediaQuality,
+  writeAutoLoadMediaPreference,
+  writeMediaQualityPreference
+} from "./utils/mediaAutoLoad.js";
 import { normalizeUserSettings, readLegacyUserSettings, USER_SETTINGS_MIGRATION_VERSION } from "./utils/userSettings.js";
 
 import { usePresence } from "./hooks/usePresence.js";
@@ -313,6 +323,9 @@ export default function App() {
   });
   const [showSidebarClock, setShowSidebarClock] = useState(() => localStorage.getItem("quadchat-show-sidebar-clock") !== "false");
   const [showSidebarSeconds, setShowSidebarSeconds] = useState(() => localStorage.getItem("quadchat-show-sidebar-seconds") === "true");
+  const [autoLoadMedia, setAutoLoadMedia] = useState(() => readAutoLoadMediaPreference());
+  const [mediaQualityPreference, setMediaQualityPreference] = useState(() => readMediaQualityPreference());
+  const [detectedMediaQuality, setDetectedMediaQuality] = useState(() => detectConnectionQuality());
   const [uiScale, setUiScale] = useState(() => {
     const stored = localStorage.getItem("quadchat-ui-scale");
     const value = Number(stored);
@@ -1233,7 +1246,8 @@ export default function App() {
       "quadchat-theme", "quadchat-reduce-motion", "quadchat-show-version", "quadchat-show-sidebar-clock",
       "quadchat-show-sidebar-seconds", "quadchat-ui-scale", "quadchat:notificationsEnabled", "quadchat-noise-mode",
       "quadchat-dm-sound", "quadchat-dm-sound-custom", "quadchat-call-sound", "quadchat-call-sound-custom",
-      "quadchat-dm-sound-enabled", "quadchat-group-sound-enabled", "quadchat-message-sound-volume", "quadchat-ringtone-volume"
+      "quadchat-dm-sound-enabled", "quadchat-group-sound-enabled", "quadchat-message-sound-volume", "quadchat-ringtone-volume",
+      "quadchat-auto-load-media", "quadchat-media-quality"
     ].forEach((key) => localStorage.removeItem(key));
 
     const applyPreferences = (preferences) => {
@@ -1251,6 +1265,8 @@ export default function App() {
       setGroupSoundsEnabled(preferences.groupSoundsEnabled);
       setMessageSoundVolume(preferences.messageSoundVolume);
       setRingtoneVolume(preferences.ringtoneVolume);
+      setAutoLoadMedia(preferences.autoLoadMedia);
+      setMediaQualityPreference(preferences.mediaQuality);
       setDmSoundType(preferences.messageSound.kind);
       setCallSoundType(preferences.callSound.kind);
       setDmSoundCustomUrl(preferences.messageSound.customUrl);
@@ -1306,6 +1322,8 @@ export default function App() {
       groupSoundsEnabled,
       messageSoundVolume,
       ringtoneVolume,
+      autoLoadMedia,
+      mediaQuality: mediaQualityPreference,
       messageSound: { kind: dmSoundType, customUrl: dmSoundCustomUrl },
       callSound: { kind: callSoundType, customUrl: callSoundCustomUrl }
     };
@@ -1317,7 +1335,7 @@ export default function App() {
       migrationVersion: USER_SETTINGS_MIGRATION_VERSION,
       updatedAt: serverTimestamp()
     }, { merge: true }).catch((error) => console.warn("[SETTINGS] Could not save user settings:", error));
-  }, [user, areUserSettingsReady, isDarkTheme, reduceMotion, showVersionInHeader, showSidebarClock, showSidebarSeconds, uiScale, notificationsEnabled, noiseMode, dmSoundsEnabled, groupSoundsEnabled, messageSoundVolume, ringtoneVolume, dmSoundType, callSoundType, dmSoundCustomUrl, callSoundCustomUrl]);
+  }, [user, areUserSettingsReady, isDarkTheme, reduceMotion, showVersionInHeader, showSidebarClock, showSidebarSeconds, uiScale, notificationsEnabled, noiseMode, dmSoundsEnabled, groupSoundsEnabled, messageSoundVolume, ringtoneVolume, autoLoadMedia, mediaQualityPreference, dmSoundType, callSoundType, dmSoundCustomUrl, callSoundCustomUrl]);
 
   useEffect(() => {
     setDmSoundPreference({ kind: dmSoundType, customUrl: dmSoundCustomUrl, volume: messageSoundVolume });
@@ -1353,6 +1371,29 @@ export default function App() {
       root.removeAttribute("data-reduce-motion");
     }
   }, [reduceMotion]);
+
+  // Media budgets follow the live connection so a mid-call drop to 3G stops
+  // auto-loading heavy videos, while an explicit Low/Mid/High choice always wins.
+  useEffect(() => {
+    const info = connectionInfo();
+    if (!info || typeof info.addEventListener !== "function") return undefined;
+    const update = () => setDetectedMediaQuality(connectionQualityFor(info));
+    update();
+    info.addEventListener("change", update);
+    return () => info.removeEventListener("change", update);
+  }, []);
+
+  const resolvedMediaQuality = resolveMediaQuality(mediaQualityPreference, detectedMediaQuality);
+
+  // localStorage mirrors the cloud preferences for the first paint (before the
+  // account settings document arrives) and keeps the choice on this device.
+  useEffect(() => {
+    writeAutoLoadMediaPreference(autoLoadMedia);
+  }, [autoLoadMedia]);
+
+  useEffect(() => {
+    writeMediaQualityPreference(mediaQualityPreference);
+  }, [mediaQualityPreference]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -4722,7 +4763,8 @@ export default function App() {
         uploadedAttachments.push({
           url,
           name: pendingFile.file.name,
-          type: pendingFile.file.type || "application/octet-stream"
+          type: pendingFile.file.type || "application/octet-stream",
+          size: pendingFile.file.size
         });
       }
 
@@ -5320,6 +5362,8 @@ export default function App() {
                     onPreviewFile={setFilePreview}
                     dmPartnerName={dmPartnerName}
                     isDmChannel={isDmChannelId(activeChannel)}
+                    autoLoadMedia={autoLoadMedia}
+                    mediaQuality={resolvedMediaQuality}
                   />
                   {Object.keys(typingUsers).length > 0 ? (
                     <div className="typing-indicator">
@@ -5477,6 +5521,12 @@ export default function App() {
            setGroupSoundsEnabled={setGroupSoundsEnabled}
            messageSoundVolume={messageSoundVolume}
            setMessageSoundVolume={setMessageSoundVolume}
+           autoLoadMedia={autoLoadMedia}
+           setAutoLoadMedia={setAutoLoadMedia}
+           mediaQualityPreference={mediaQualityPreference}
+           setMediaQualityPreference={setMediaQualityPreference}
+           detectedMediaQuality={detectedMediaQuality}
+           resolvedMediaQuality={resolvedMediaQuality}
            ringtoneVolume={ringtoneVolume}
            setRingtoneVolume={setRingtoneVolume}
            appSettings={appSettings}

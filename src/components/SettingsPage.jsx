@@ -23,6 +23,12 @@ import {
 import { useEffect, useState } from "react";
 import { getInitials, getProfileName } from "../utils/names.js";
 import { NOISE_MODES, NOISE_MODE_LABELS, NOISE_MODE_HINTS } from "../utils/noiseSuppression.js";
+import {
+  MEDIA_AUTO_LOAD_LIMITS,
+  MEDIA_QUALITY_LABELS,
+  MEDIA_QUALITY_PREFERENCES,
+  formatMediaSize
+} from "../utils/mediaAutoLoad.js";
 import Dialog from "./Dialog.jsx";
 import ScheduleEditor from "./ScheduleEditor.jsx";
 import { StatusCalendarEditor } from "./Modals.jsx";
@@ -207,6 +213,12 @@ export default function SettingsPage({
   setGroupSoundsEnabled,
   messageSoundVolume,
   setMessageSoundVolume,
+  autoLoadMedia,
+  setAutoLoadMedia,
+  mediaQualityPreference,
+  setMediaQualityPreference,
+  detectedMediaQuality,
+  resolvedMediaQuality,
   ringtoneVolume,
   setRingtoneVolume,
   appSettings,
@@ -804,6 +816,54 @@ export default function SettingsPage({
                     <span>{reduceMotion ? "On" : "Off"}</span>
                   </label>
                 </section>
+                <section className="settings-section-box">
+                  <div>
+                    <h3>
+                      Auto-load media
+                      <span className="tag tag-safe">Safe</span>
+                    </h3>
+                    <p>Show images and videos in chats automatically when they fit your connection budget. Anything larger stays behind a tap so a slow connection never stalls a channel.</p>
+                  </div>
+                  <label className="toggle-row">
+                    <input
+                      checked={autoLoadMedia}
+                      onChange={() => setAutoLoadMedia((prev) => !prev)}
+                      type="checkbox"
+                    />
+                    <span>{autoLoadMedia ? "On" : "Off"}</span>
+                  </label>
+                </section>
+                {autoLoadMedia ? (
+                  <section className="settings-section-box settings-section-box--compact">
+                    <div>
+                      <h3>Media quality</h3>
+                      <p>
+                        Currently detected: {MEDIA_QUALITY_LABELS[detectedMediaQuality]}. Files under the limit load on their own; bigger ones load when you tap them.
+                      </p>
+                    </div>
+                    <div className="dm-sound-options">
+                      {MEDIA_QUALITY_PREFERENCES.map((mode) => {
+                        const effective = mode === "auto" ? resolvedMediaQuality : mode;
+                        const limits = MEDIA_AUTO_LOAD_LIMITS[effective];
+                        return (
+                          <label className="dm-sound-option" key={mode}>
+                            <input
+                              checked={mediaQualityPreference === mode}
+                              name="media-quality"
+                              onChange={() => setMediaQualityPreference(mode)}
+                              type="radio"
+                            />
+                            <span>
+                              {MEDIA_QUALITY_LABELS[mode]}
+                              {mode === "auto" ? ` (${MEDIA_QUALITY_LABELS[resolvedMediaQuality]})` : ""}
+                              {" · "}images up to {formatMediaSize(limits.image)}, videos up to {formatMediaSize(limits.video)}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ) : null}
                 <section className="settings-section-box">
                   <div>
                     <h3>
