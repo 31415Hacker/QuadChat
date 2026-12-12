@@ -1246,8 +1246,7 @@ export default function App() {
       "quadchat-theme", "quadchat-reduce-motion", "quadchat-show-version", "quadchat-show-sidebar-clock",
       "quadchat-show-sidebar-seconds", "quadchat-ui-scale", "quadchat:notificationsEnabled", "quadchat-noise-mode",
       "quadchat-dm-sound", "quadchat-dm-sound-custom", "quadchat-call-sound", "quadchat-call-sound-custom",
-      "quadchat-dm-sound-enabled", "quadchat-group-sound-enabled", "quadchat-message-sound-volume", "quadchat-ringtone-volume",
-      "quadchat-auto-load-media", "quadchat-media-quality"
+      "quadchat-dm-sound-enabled", "quadchat-group-sound-enabled", "quadchat-message-sound-volume", "quadchat-ringtone-volume"
     ].forEach((key) => localStorage.removeItem(key));
 
     const applyPreferences = (preferences) => {
