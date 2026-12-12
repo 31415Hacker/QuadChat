@@ -154,6 +154,7 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
   }, [url, type]);
 
   async function open(preview = true) {
+    attemptRef.current = true;
     const generation = generationRef.current;
     setBusy(true);
     setError(false);
