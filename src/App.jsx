@@ -2381,12 +2381,20 @@ export default function App() {
 
   async function recoverAlphaPassword(sessionUser, passwordValue) {
     if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true") return "disabled";
+    let passwordUnlockFailed = false;
     try {
       const outcome = await automaticPasswordRecovery({ uid: sessionUser.uid, password: passwordValue }, {
         readActivated: (uid) => loadStagedPasswordSlot(db, uid, alphaRestOptions()),
         readSlots: (uid) => loadUserSlots(db, uid),
         readOtherIdentity: (uid) => readGoogleStage(db, uid, alphaRestOptions()),
-        unlock: (uid, password) => alphaKeyringRef.current.unlockPassword(uid, password),
+        unlock: async (uid, password) => {
+          try {
+            return await alphaKeyringRef.current.unlockPassword(uid, password);
+          } catch (error) {
+            passwordUnlockFailed = true;
+            throw error;
+          }
+        },
         bootstrap: async (_uid, password) => { await provisionAlphaPassword(password, sessionUser); return true; }
       });
       if (outcome === "unlocked") {
@@ -2403,6 +2411,7 @@ export default function App() {
         setError("Signed in, but this browser does not support encrypted-key recovery.");
         return "failed";
       }
+      if (passwordUnlockFailed) return "legacy";
       if (await detectPasswordGoogleBridge(sessionUser.uid)) return "bridge";
       setError("Signed in, but encrypted-key recovery is unavailable.");
       return "failed";
@@ -2426,16 +2435,33 @@ export default function App() {
   }
 
   function offerPasswordKeyBridge(outcome, sessionUser, bridgeEmail, bridgePassword) {
-    if (outcome !== "bridge") {
+    if (outcome !== "bridge" && outcome !== "legacy") {
       passwordKeyBridgeRef.current = null;
       setPasswordKeyBridge(null);
       setPasswordKeyBridgeMessage("");
       return false;
     }
-    passwordKeyBridgeRef.current = { uid: sessionUser.uid, email: bridgeEmail, password: bridgePassword };
+    passwordKeyBridgeRef.current = { uid: sessionUser.uid, email: bridgeEmail, ...(outcome === "bridge" ? { password: bridgePassword } : {}) };
     setPasswordKeyBridgeMessage("");
-    setPasswordKeyBridge({ uid: sessionUser.uid, email: bridgeEmail });
+    setPasswordKeyBridge({ uid: sessionUser.uid, email: bridgeEmail, mode: outcome });
     return true;
+  }
+
+  async function completeLegacyKeyUnlock(legacyPassword) {
+    const bridge = passwordKeyBridgeRef.current;
+    if (!bridge || passwordKeyBridgeBusy || auth.currentUser?.uid !== bridge.uid) return;
+    setPasswordKeyBridgeBusy(true);
+    setPasswordKeyBridgeMessage("");
+    try {
+      await unlockAlphaPassword(legacyPassword);
+      passwordKeyBridgeRef.current = null;
+      setPasswordKeyBridge(null);
+      setError("");
+    } catch {
+      setPasswordKeyBridgeMessage("Could not unlock encrypted keys with that password. Try again.");
+    } finally {
+      setPasswordKeyBridgeBusy(false);
+    }
   }
 
   async function completePasswordKeyBridge() {
@@ -2486,7 +2512,7 @@ export default function App() {
     setPasswordKeyBridge(null);
     setPasswordKeyBridgeMessage("");
     setPassword("");
-    setError("Encrypted keys are still locked. Sign in with Google once, then add a recovery password in Settings.");
+    setError("Encrypted keys are still locked. Sign out and sign in again to retry recovery.");
   }
 
   async function alphaPasswordAdapters(sessionUser) {
@@ -5581,8 +5607,6 @@ export default function App() {
       {isSettingsOpen && user ? (
         <SettingsPage
           onClose={() => setIsSettingsOpen(false)}
-          onProvisionAlphaPassword={import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY === "true" ? provisionAlphaPassword : null}
-          onUnlockAlphaPassword={import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY === "true" ? unlockAlphaPassword : null}
           onSessionSignOut={handleSessionSignOut}
           settingsTab={settingsTab}
           setSettingsTab={setSettingsTab}
@@ -5734,9 +5758,11 @@ export default function App() {
       {user && passwordKeyBridge ? (
         <PasswordKeyBridgeDialog
           email={passwordKeyBridge.email}
+          mode={passwordKeyBridge.mode}
           busy={passwordKeyBridgeBusy}
           message={passwordKeyBridgeMessage}
           onContinue={completePasswordKeyBridge}
+          onLegacyUnlock={completeLegacyKeyUnlock}
           onSkip={dismissPasswordKeyBridge}
         />
       ) : null}

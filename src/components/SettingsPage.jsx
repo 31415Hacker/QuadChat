@@ -33,7 +33,6 @@ import ScheduleEditor from "./ScheduleEditor.jsx";
 import { StatusCalendarEditor } from "./Modals.jsx";
 import AccountSessions from "./AccountSessions.jsx";
 import CompanionDevices from "./CompanionDevices.jsx";
-import { recoveryFailureMessage } from "../crypto/recovery-diagnostics.js";
 
 function formatAdminValue(value) {
   if (value === null || value === undefined || value === "") return "Not available";
@@ -147,8 +146,6 @@ export default function SettingsPage({
   setSettingsTab,
   isCurrentUserAdmin,
   user,
-  onProvisionAlphaPassword,
-  onUnlockAlphaPassword,
   onSessionSignOut,
   activeName,
   settingsName,
@@ -267,9 +264,6 @@ export default function SettingsPage({
   revokeInviteCode
 }) {
   const [isScheduleEditorOpen, setIsScheduleEditorOpen] = useState(false);
-  const [alphaPassword, setAlphaPassword] = useState("");
-  const [alphaPasswordBusy, setAlphaPasswordBusy] = useState(false);
-  const [alphaPasswordMessage, setAlphaPasswordMessage] = useState("");
   const [isSpamProtectionOpen, setIsSpamProtectionOpen] = useState(false);
   const [copiedInviteCode, setCopiedInviteCode] = useState("");
   const [companionDeviceError, setCompanionDeviceError] = useState("");
@@ -511,53 +505,6 @@ export default function SettingsPage({
                   Manage your password and connected sign-in methods.
                 </p>
                 <AccountSessions user={user} onSignOut={onSessionSignOut} />
-                {onProvisionAlphaPassword ? (
-                  <section className="settings-section-box">
-                    <div>
-                      <h3>Alpha encrypted-key recovery</h3>
-                      <p>Set a recovery password, or enter it to unlock existing encrypted keys. Keep it safe; it can differ from your sign-in password.</p>
-                    </div>
-                    <label>
-                      Recovery password
-                      <input type="password" autoComplete="new-password" value={alphaPassword}
-                        onChange={(event) => setAlphaPassword(event.target.value)} disabled={alphaPasswordBusy} />
-                    </label>
-                    <button type="button" className="symbol-action" disabled={alphaPasswordBusy || !alphaPassword}
-                      onClick={async () => {
-                        setAlphaPasswordBusy(true);
-                        setAlphaPasswordMessage("");
-                        try {
-                          await onProvisionAlphaPassword(alphaPassword);
-                          setAlphaPasswordMessage("Recovery password activated.");
-                          setAlphaPassword("");
-                        } catch (error) {
-                          setAlphaPasswordMessage(recoveryFailureMessage(error, "Could not activate recovery. If you already have keys, unlock them first."));
-                        } finally {
-                          setAlphaPasswordBusy(false);
-                        }
-                      }}>
-                      {alphaPasswordBusy ? "Activating…" : "Activate recovery"}
-                    </button>
-                    <button type="button" className="symbol-action" disabled={alphaPasswordBusy || !alphaPassword || !onUnlockAlphaPassword}
-                      onClick={async () => {
-                        setAlphaPasswordBusy(true);
-                        setAlphaPasswordMessage("");
-                        try {
-                          await onUnlockAlphaPassword(alphaPassword);
-                          setAlphaPasswordMessage("Encrypted keys unlocked.");
-                          setAlphaPassword("");
-                        } catch {
-                          setAlphaPasswordMessage("Could not unlock encrypted keys with that password.");
-                        } finally {
-                          setAlphaPasswordBusy(false);
-                        }
-                      }}>
-                      Unlock keys
-                    </button>
-                    {alphaPasswordMessage ? <p role="status">{alphaPasswordMessage}</p> : null}
-                  </section>
-                ) : null}
-
                 <section className="settings-section-box">
                   <div>
                     <h3>Server address visibility</h3>
