@@ -743,14 +743,6 @@ export default function SettingsPage({
                     <span>{isDarkTheme ? "Dark mode" : "Light mode"}</span>
                   </label>
                 </section>
-              </>
-              ) : null}
-
-            {settingsTab === "accessibility" ? (
-              <>
-                <p className="settings-section-desc">
-                  Options for a more accessible experience.
-                </p>
 
                 <section className="settings-section-box">
                   <div>
@@ -776,6 +768,85 @@ export default function SettingsPage({
                     <output>{uiScale}%</output>
                   </label>
                 </section>
+
+                <section className="settings-section-box">
+                  <div>
+                    <h3>
+                      Auto-load media
+                      <span className="tag tag-safe">Safe</span>
+                    </h3>
+                    <p>Show images and videos in chats automatically when they fit your connection budget. Turn it off to load every image and video yourself. Anything over the budget always stays behind a tap.</p>
+                  </div>
+                  <label className="toggle-row">
+                    <input
+                      checked={autoLoadMedia}
+                      onChange={() => setAutoLoadMedia((prev) => !prev)}
+                      type="checkbox"
+                    />
+                    <span>{autoLoadMedia ? "On" : "Off"}</span>
+                  </label>
+                </section>
+                {autoLoadMedia ? (
+                  <section className="settings-section-box settings-section-box--compact">
+                    <div>
+                      <h3>Media quality</h3>
+                      <p>
+                        Currently detected: {MEDIA_QUALITY_LABELS[detectedMediaQuality]}. Files under the limit load on their own; bigger ones load when you tap them.
+                      </p>
+                    </div>
+                    <div className="dm-sound-options">
+                      {MEDIA_QUALITY_PREFERENCES.map((mode) => {
+                        const effective = mode === "auto" ? resolvedMediaQuality : mode;
+                        const limits = MEDIA_AUTO_LOAD_LIMITS[effective];
+                        return (
+                          <label className="dm-sound-option" key={mode}>
+                            <input
+                              checked={mediaQualityPreference === mode}
+                              name="media-quality"
+                              onChange={() => setMediaQualityPreference(mode)}
+                              type="radio"
+                            />
+                            <span>
+                              {MEDIA_QUALITY_LABELS[mode]}
+                              {mode === "auto" ? ` (${MEDIA_QUALITY_LABELS[resolvedMediaQuality]})` : ""}
+                              {" · "}images up to {formatMediaSize(limits.image)}, videos up to {formatMediaSize(limits.video)}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ) : null}
+
+                <section className="settings-section-box">
+                  <div>
+                    <h3>Sidebar date and time</h3>
+                    <p>Show your local weekday, date, and time beneath the user list.</p>
+                  </div>
+                  <label className="toggle-row">
+                    <input checked={showSidebarClock} onChange={() => setShowSidebarClock((value) => !value)} type="checkbox" />
+                    <span>{showSidebarClock ? "On" : "Off"}</span>
+                  </label>
+                </section>
+
+                <section className="settings-section-box">
+                  <div>
+                    <h3>Show seconds in sidebar clock</h3>
+                    <p>Add seconds to the local time shown in the users sidebar.</p>
+                  </div>
+                  <label className="toggle-row">
+                    <input checked={showSidebarSeconds} onChange={() => setShowSidebarSeconds((value) => !value)} type="checkbox" />
+                    <span>{showSidebarSeconds ? "On" : "Off"}</span>
+                  </label>
+                </section>
+              </>
+              ) : null}
+
+            {settingsTab === "accessibility" ? (
+              <>
+                <p className="settings-section-desc">
+                  Options for a more accessible experience.
+                </p>
 
                 <section className="settings-section-box">
                   <div>
@@ -819,54 +890,6 @@ export default function SettingsPage({
                 <section className="settings-section-box">
                   <div>
                     <h3>
-                      Auto-load media
-                      <span className="tag tag-safe">Safe</span>
-                    </h3>
-                    <p>Show images and videos in chats automatically when they fit your connection budget. Anything larger stays behind a tap so a slow connection never stalls a channel.</p>
-                  </div>
-                  <label className="toggle-row">
-                    <input
-                      checked={autoLoadMedia}
-                      onChange={() => setAutoLoadMedia((prev) => !prev)}
-                      type="checkbox"
-                    />
-                    <span>{autoLoadMedia ? "On" : "Off"}</span>
-                  </label>
-                </section>
-                {autoLoadMedia ? (
-                  <section className="settings-section-box settings-section-box--compact">
-                    <div>
-                      <h3>Media quality</h3>
-                      <p>
-                        Currently detected: {MEDIA_QUALITY_LABELS[detectedMediaQuality]}. Files under the limit load on their own; bigger ones load when you tap them.
-                      </p>
-                    </div>
-                    <div className="dm-sound-options">
-                      {MEDIA_QUALITY_PREFERENCES.map((mode) => {
-                        const effective = mode === "auto" ? resolvedMediaQuality : mode;
-                        const limits = MEDIA_AUTO_LOAD_LIMITS[effective];
-                        return (
-                          <label className="dm-sound-option" key={mode}>
-                            <input
-                              checked={mediaQualityPreference === mode}
-                              name="media-quality"
-                              onChange={() => setMediaQualityPreference(mode)}
-                              type="radio"
-                            />
-                            <span>
-                              {MEDIA_QUALITY_LABELS[mode]}
-                              {mode === "auto" ? ` (${MEDIA_QUALITY_LABELS[resolvedMediaQuality]})` : ""}
-                              {" · "}images up to {formatMediaSize(limits.image)}, videos up to {formatMediaSize(limits.video)}
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </section>
-                ) : null}
-                <section className="settings-section-box">
-                  <div>
-                    <h3>
                       Desktop notifications
                       <span className="tag tag-safe">Safe</span>
                     </h3>
@@ -894,16 +917,6 @@ export default function SettingsPage({
                   <label className="toggle-row">
                     <input checked={doNotDisturb} onChange={(event) => setDoNotDisturb(event.target.checked)} type="checkbox" />
                     <span>{doNotDisturb ? "On" : "Off"}</span>
-                  </label>
-                </section>
-                <section className="settings-section-box">
-                  <div>
-                    <h3>Sidebar date and time</h3>
-                    <p>Show your local weekday, date, and time beneath the user list.</p>
-                  </div>
-                  <label className="toggle-row">
-                    <input checked={showSidebarClock} onChange={() => setShowSidebarClock((value) => !value)} type="checkbox" />
-                    <span>{showSidebarClock ? "On" : "Off"}</span>
                   </label>
                 </section>
                 <section className="settings-section-box">
@@ -1116,16 +1129,6 @@ export default function SettingsPage({
                       type="checkbox"
                     />
                     <span>{showVersionInHeader ? "On" : "Off"}</span>
-                  </label>
-                </section>
-                <section className="settings-section-box">
-                  <div>
-                    <h3>Show seconds in sidebar clock</h3>
-                    <p>Add seconds to the local time shown in the users sidebar.</p>
-                  </div>
-                  <label className="toggle-row">
-                    <input checked={showSidebarSeconds} onChange={() => setShowSidebarSeconds((value) => !value)} type="checkbox" />
-                    <span>{showSidebarSeconds ? "On" : "Off"}</span>
                   </label>
                 </section>
                 <section className="settings-section-box">
