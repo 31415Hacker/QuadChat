@@ -154,6 +154,8 @@ import {
 } from "./components/Modals.jsx";
 import ConfirmDialog from "./components/ConfirmDialog.jsx";
 import PasswordKeyBridgeDialog from "./components/PasswordKeyBridgeDialog.jsx";
+import SlotReminderDialog from "./components/SlotReminderDialog.jsx";
+import { getSlotReminder } from "./crypto/slot-reminder.js";
 import PollModal from "./components/PollModal.jsx";
 import {
   ScreenShareRequestBanner,
@@ -269,6 +271,45 @@ export default function App() {
   const [passwordKeyBridgeBusy, setPasswordKeyBridgeBusy] = useState(false);
   const [passwordKeyBridgeMessage, setPasswordKeyBridgeMessage] = useState("");
   const passwordKeyBridgeRef = useRef(null);
+  const [slotReminder, setSlotReminder] = useState(null);
+  const reminderSeenRef = useRef(new Set());
+  useEffect(() => {
+    if (!user) {
+      setSlotReminder(null);
+      return undefined;
+    }
+    if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true" || passwordKeyBridge) return undefined;
+    let cancelled = false;
+    const key = `quadchat-slot-reminder-v1:${user.uid}`;
+    try {
+      if (reminderSeenRef.current.has(user.uid) || sessionStorage.getItem(key)) return undefined;
+    } catch {
+      if (reminderSeenRef.current.has(user.uid)) return undefined;
+    }
+    void (async () => {
+      try {
+        const [slots, passwordSlot, googleSlot] = await Promise.all([
+          loadUserSlots(db, user.uid),
+          loadStagedPasswordSlot(db, user.uid, alphaRestOptions()),
+          loadStagedGoogleSlot(db, user.uid, alphaRestOptions())
+        ]);
+        if (cancelled || auth.currentUser?.uid !== user.uid) return;
+        const activated = (slot) => Boolean(slot?.updateTime && slot.updateTime === slot.activatedUpdateTime);
+        const method = getSlotReminder({
+          providers: (user.providerData || []).map((provider) => provider.providerId),
+          password: Boolean(slots?.password) || activated(passwordSlot),
+          google: Boolean(slots?.google) || activated(googleSlot)
+        });
+        if (!method) return;
+        reminderSeenRef.current.add(user.uid);
+        try { sessionStorage.setItem(key, "1"); } catch { /* Keep the in-memory fallback. */ }
+        setSlotReminder(method);
+      } catch {
+        // An unavailable read does not establish that a slot is missing.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [user, passwordKeyBridge, alphaKeyringGeneration]);
   const [message, setMessage] = useState("");
   const [pendingFiles, setPendingFiles] = useState([]);
   const [messages, setMessages] = useState([]);
@@ -5276,7 +5317,11 @@ export default function App() {
   if (isDashboardRoute) {
     if (!user) return <DashboardRestricted />;
     if (!isProfilesReady) return <AppLoadingScreen message="Checking developer access…" />;
-    return isCurrentUserDeveloper ? <DeveloperDashboard /> : <DashboardRestricted />;
+    return <>
+      {isCurrentUserDeveloper ? <DeveloperDashboard /> : <DashboardRestricted />}
+      {slotReminder && !passwordKeyBridge ? <SlotReminderDialog method={slotReminder}
+        onDismiss={() => setSlotReminder(null)} onSignOut={() => { setSlotReminder(null); void signOut(); }} /> : null}
+    </>;
   }
 
   if (user && (!isProfilesReady || !isInitialMessagesReady)) {
@@ -5832,6 +5877,10 @@ export default function App() {
           onGoogleEnroll={completeGoogleSlotEnrollment}
           onSkip={dismissPasswordKeyBridge}
         />
+      ) : null}
+      {user && slotReminder && !passwordKeyBridge ? (
+        <SlotReminderDialog method={slotReminder} onDismiss={() => setSlotReminder(null)}
+          onSignOut={() => { setSlotReminder(null); void signOut(); }} />
       ) : null}
       <GamingPostModal
         showGamingPost={showGamingPost}
