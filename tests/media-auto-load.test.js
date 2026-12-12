@@ -32,8 +32,8 @@ test("connection budgets match the low, mid, and high tiers", () => {
   assert.equal(mediaAutoLoadLimit("mid", "image"), 10 * MB);
   assert.equal(mediaAutoLoadLimit("mid", "video"), 30 * MB);
   assert.equal(mediaAutoLoadLimit("high", "image"), 20 * MB);
-  assert.equal(mediaAutoLoadLimit("high", "video"), 100 * MB);
-  assert.equal(MEDIA_AUTO_LOAD_CONFIG.high.videoMB, 100);
+  assert.equal(mediaAutoLoadLimit("high", "video"), 50 * MB);
+  assert.equal(MEDIA_AUTO_LOAD_CONFIG.high.videoMB, 50);
 });
 
 test("shouldAutoLoadMedia respects the toggle, budget, and unknown sizes", () => {
@@ -44,8 +44,8 @@ test("shouldAutoLoadMedia respects the toggle, budget, and unknown sizes", () =>
   assert.equal(shouldAutoLoadMedia({ enabled: false, quality: "high", kind: "image", size: 1 }), false);
   assert.equal(shouldAutoLoadMedia({ enabled: true, quality: "high", kind: "image", size: 0 }), false);
   assert.equal(shouldAutoLoadMedia({ enabled: true, quality: "high", kind: "image", size: "nope" }), false);
-  assert.equal(shouldAutoLoadMedia({ enabled: true, quality: "high", kind: "video", size: 100 * MB }), true);
-  assert.equal(shouldAutoLoadMedia({ enabled: true, quality: "high", kind: "video", size: 100 * MB + 1 }), false);
+  assert.equal(shouldAutoLoadMedia({ enabled: true, quality: "high", kind: "video", size: 50 * MB }), true);
+  assert.equal(shouldAutoLoadMedia({ enabled: true, quality: "high", kind: "video", size: 50 * MB + 1 }), false);
 });
 
 test("runtime overrides merge over the defaults and reject invalid values", () => {
