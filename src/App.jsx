@@ -2464,6 +2464,52 @@ export default function App() {
     }
   }
 
+  async function completeGoogleSlotEnrollment(passwordValue) {
+    const bridge = passwordKeyBridgeRef.current;
+    if (!bridge || passwordKeyBridgeBusy || auth.currentUser?.uid !== bridge.uid) return;
+    setPasswordKeyBridgeBusy(true);
+    setPasswordKeyBridgeMessage("");
+    let wrappingKey;
+    let salt;
+    try {
+      const sessionUser = auth.currentUser;
+      await alphaKeyringRef.current.unlockPassword(bridge.uid, passwordValue);
+      const post = async (path, body) => {
+        const response = await fetch(richPresenceApiUrl(path), {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${await sessionUser.getIdToken()}` },
+          body: JSON.stringify(body), signal: AbortSignal.timeout(10000)
+        });
+        if (!response.ok) throw new Error("Google key setup failed. Sign in again and retry.");
+        return response.json();
+      };
+      const result = await post("/alpha/google-slot-key", { userId: bridge.uid, credential: bridge.credential });
+      wrappingKey = fromBase64(result.wrappingKey);
+      salt = fromBase64(result.salt);
+      const sessionId = (await sessionUser.getIdTokenResult()).claims.sessionId;
+      const proof = await alphaKeyringRef.current.prepareGoogleSlot(bridge.uid, wrappingKey, salt, {
+        sessionId,
+        readStage: (uid) => readGoogleStage(db, uid, alphaRestOptions()),
+        writeStage: (uid, slot) => writeGoogleStage(db, uid, slot, alphaRestOptions()),
+        issueNonce: async (body) => (await post("/alpha/proof-nonce", body)).nonce
+      });
+      await post("/alpha/activate-google", { ...proof, credential: bridge.credential });
+      await registerAlphaRecipient(sessionUser, "google");
+      setAlphaKeyringGeneration((value) => value + 1);
+      saveGoogleSessionRecovery(window.sessionStorage, bridge.uid, sessionId, wrappingKey);
+      restoredGoogleSessionRef.current = sessionId;
+      passwordKeyBridgeRef.current = null;
+      setPasswordKeyBridge(null);
+      setError("");
+    } catch {
+      setPasswordKeyBridgeMessage("Could not set up Google key access. Check your existing key password, or sign in again to retry.");
+    } finally {
+      wrappingKey?.fill(0);
+      salt?.fill(0);
+      setPasswordKeyBridgeBusy(false);
+    }
+  }
+
   async function completePasswordKeyBridge() {
     const bridge = passwordKeyBridgeRef.current;
     if (!bridge || passwordKeyBridgeBusy) return;
@@ -2580,7 +2626,7 @@ export default function App() {
     try {
       const slots = await loadUserSlots(db, sessionUser.uid);
       const activated = await loadStagedGoogleSlot(db, sessionUser.uid, alphaRestOptions());
-      if (!freshCredential || (slots && !slots.google)) throw new Error("Recovery unavailable.");
+      if (!freshCredential || (slots && !slots.google && !activated)) throw new Error("Recovery unavailable.");
       if (!slots && !activated && await readPasswordStage(db, sessionUser.uid, alphaRestOptions())) {
         throw new Error("Recovery unavailable.");
       }
@@ -2632,6 +2678,22 @@ export default function App() {
     try {
       await recoverAlphaGoogleKeyring(sessionUser, freshCredential);
     } catch (error) {
+      if (freshCredential && error?.code !== "alpha-crypto-unsupported") {
+        try {
+          const [passwordSlot, googleSlot] = await Promise.all([
+            loadStagedPasswordSlot(db, sessionUser.uid, alphaRestOptions()),
+            loadStagedGoogleSlot(db, sessionUser.uid, alphaRestOptions())
+          ]);
+          if (passwordSlot && passwordSlot.updateTime === passwordSlot.activatedUpdateTime && !googleSlot) {
+            passwordKeyBridgeRef.current = { uid: sessionUser.uid, credential: freshCredential };
+            setPasswordKeyBridgeMessage("");
+            setPasswordKeyBridge({ uid: sessionUser.uid, mode: "google-enroll" });
+            return;
+          }
+        } catch {
+          // An unavailable read is not evidence that a slot is absent.
+        }
+      }
       setError(error?.code === "alpha-crypto-unsupported"
         ? "Signed in, but this browser does not support encrypted-key recovery."
         : "Signed in, but encrypted-key recovery is unavailable.");
@@ -2903,7 +2965,7 @@ export default function App() {
       });
       await credential.user.reload();
       setUser(auth.currentUser);
-      setSettingsMessage("Google account connected.");
+      setSettingsMessage("Google account connected. Sign in with Google once to set up access to your existing encrypted messages.");
     } catch (firebaseError) {
       setSettingsMessage(getAuthErrorMessage(firebaseError));
     } finally {
@@ -5763,6 +5825,7 @@ export default function App() {
           message={passwordKeyBridgeMessage}
           onContinue={completePasswordKeyBridge}
           onLegacyUnlock={completeLegacyKeyUnlock}
+          onGoogleEnroll={completeGoogleSlotEnrollment}
           onSkip={dismissPasswordKeyBridge}
         />
       ) : null}

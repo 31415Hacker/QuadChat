@@ -1303,6 +1303,9 @@ export default {
         await activateGoogleStage({ uid: identity.uid, sessionId: identity.sessionId, ...body }, {
           readStage: (uid) => read("crypto-google-staging", uid, ["userId", "proofPublicKey"]),
           readReservation: (uid) => read("crypto-google-salts", uid, ["userId"]),
+          readIdentity: (uid) => read("crypto-identity-claims", uid, ["userId", "kind"]),
+          readPasswordStage: (uid) => read("crypto-password-staging", uid, ["userId", "proofPublicKey"]),
+          readPasswordActivation: (uid) => read("crypto-password-activations", uid, ["userId", "stagedUpdateTime"]),
           verifyGoogle: async (uid, credential) => (await verifyFreshGoogleFirebaseCredential(credential, { projectId: FIREBASE_PROJECT_ID })).uid === uid,
           consumeNonce: (input) => nonceStore.consumeAlphaProofNonce(input),
           sessionChecks: [

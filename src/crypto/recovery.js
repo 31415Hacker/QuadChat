@@ -238,6 +238,41 @@ export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadChannelD
         throw error;
       }
     },
+    // Prepare a Google slot only from an already unlocked identity. A caller
+    // must activate it using a server protocol that binds it to that identity.
+    async prepareGoogleSlot(uid, wrappingKey, salt, { sessionId, writeStage, readStage, issueNonce }) {
+      if (!userKey || identity !== uid || !(wrappingKey instanceof Uint8Array) || wrappingKey.length !== 32 ||
+          !(salt instanceof Uint8Array) || salt.length !== 16 ||
+          [writeStage, readStage, issueNonce].some((fn) => typeof fn !== "function")) {
+        throw new Error("Google setup unavailable.");
+      }
+      const current = generation;
+      const existing = await readStage(uid);
+      if (current !== generation) throw new Error("Recovery cancelled.");
+      const slot = existing?.slot || await createGoogleSlot(uid, wrappingKey, salt, userKey);
+      if (slot.salt !== toBase64(salt)) throw new Error("Google setup unavailable.");
+      const opened = await unlockGoogleSlot(uid, wrappingKey, slot);
+      try {
+        if (current !== generation || !userKey) throw new Error("Recovery cancelled.");
+        let difference = 0;
+        for (let index = 0; index < 32; index++) difference |= opened[index] ^ userKey[index];
+        if (difference !== 0) throw new Error("Google slot verification failed.");
+      } finally {
+        opened.fill(0);
+      }
+      const updateTime = existing ? existing.updateTime : await writeStage(uid, slot);
+      if (current !== generation || typeof updateTime !== "string" || !updateTime) throw new Error("Recovery cancelled.");
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(
+        JSON.stringify(["quadchat-google-activation-v1", uid, updateTime])
+      )));
+      const requestDigest = Array.from(digest, (value) => value.toString(16).padStart(2, "0")).join("");
+      const action = "activate-google";
+      const nonce = await issueNonce({ slotType: "google", action, requestDigest });
+      if (current !== generation) throw new Error("Recovery cancelled.");
+      const signature = await signSlotProof({ uid, sessionId, slotType: "google", action, nonce, requestDigest }, userKey);
+      if (current !== generation) throw new Error("Recovery cancelled.");
+      return { nonce, signature };
+    },
     async preparePasswordSlot(uid, password, { sessionId, writeStage, readStage, issueNonce }) {
       if (!userKey || identity !== uid) throw new Error("Keyring is locked.");
       const current = generation;

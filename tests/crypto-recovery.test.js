@@ -1,12 +1,42 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
-import { createPasswordSlot, createGoogleSlot, unlockPasswordSlot, wrapMemberChannelKey } from "../src/crypto/slots.js";
+import { createPasswordSlot, createGoogleSlot, unlockPasswordSlot, unlockGoogleSlot, wrapMemberChannelKey } from "../src/crypto/slots.js";
 import { createRecoveryKeyring } from "../src/crypto/recovery.js";
 import { deriveChannelRecipient } from "../src/crypto/channel-recipient.js";
 import { sealChannelDelivery } from "../src/crypto/channel-delivery.js";
 
 globalThis.crypto ??= webcrypto;
+
+test("preparing a Google slot preserves the unlocked password identity and refuses conflicting stages", async () => {
+  const userKey = crypto.getRandomValues(new Uint8Array(32));
+  const wrappingKey = crypto.getRandomValues(new Uint8Array(32));
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const passwordSlot = await createPasswordSlot("alice", "fixture", userKey);
+  const ring = createRecoveryKeyring({ loadSlots: async () => ({ password: passwordSlot }), loadChannelWrap: async () => null });
+  let stage = null;
+  let writes = 0;
+  const adapters = {
+    sessionId: "bfb40273-2b78-4fb4-a80a-bb5199f531ed",
+    readStage: async () => stage,
+    writeStage: async (_uid, slot) => { writes++; stage = { slot, updateTime: "version" }; return "version"; },
+    issueNonce: async () => "a".repeat(32)
+  };
+  await assert.rejects(ring.prepareGoogleSlot("alice", wrappingKey, salt, adapters), /unavailable/);
+  await ring.unlockPassword("alice", "fixture");
+  await ring.prepareGoogleSlot("alice", wrappingKey, salt, adapters);
+  const opened = await unlockGoogleSlot("alice", wrappingKey, stage.slot);
+  assert.deepEqual(opened, userKey);
+  await ring.prepareGoogleSlot("alice", wrappingKey, salt, adapters);
+  assert.equal(writes, 1);
+  stage.slot = await createGoogleSlot("alice", wrappingKey, salt, crypto.getRandomValues(new Uint8Array(32)));
+  await assert.rejects(ring.prepareGoogleSlot("alice", wrappingKey, salt, adapters), /verification failed/);
+  assert.equal(writes, 1);
+  opened.fill(0);
+  userKey.fill(0);
+  wrappingKey.fill(0);
+  ring.clear();
+});
 
 test("password-change preparation verifies the current password and preserves the user key", async () => {
   const userKey = crypto.getRandomValues(new Uint8Array(32));

@@ -7,7 +7,8 @@ const ID = /^[A-Za-z0-9_-]{1,128}$/;
 // Inputs are authenticated server-side. readStage must return only userId and
 // proofPublicKey; the Worker must not read the staged salt or wrapped key.
 export async function activateGoogleStage({ uid, sessionId, nonce, signature, credential }, {
-  readStage, readReservation, verifyGoogle, consumeNonce, sessionChecks, documentName, commit
+  readStage, readReservation, readIdentity, readPasswordStage, readPasswordActivation,
+  verifyGoogle, consumeNonce, sessionChecks, documentName, commit
 }) {
   try {
     if (typeof uid !== "string" || !ID.test(uid) || typeof sessionId !== "string" ||
@@ -27,11 +28,32 @@ export async function activateGoogleStage({ uid, sessionId, nonce, signature, cr
         keySlots: { mapValue: { fields: { google: { mapValue: { fields: { proofPublicKey: stage.fields.proofPublicKey } } } } } } } }),
       consumeNonce, documentName
     });
+    const identity = readIdentity ? await readIdentity(uid) : null;
+    let identityChecks;
+    if (identity) {
+      if (!readPasswordStage || !readPasswordActivation || !identity.updateTime ||
+          identity.fields?.userId?.stringValue !== uid || identity.fields?.kind?.stringValue !== "password") throw new Error();
+      const [password, activation] = await Promise.all([readPasswordStage(uid), readPasswordActivation(uid)]);
+      const googleProof = stage.fields.proofPublicKey.mapValue.fields;
+      const passwordProof = password?.fields?.proofPublicKey?.mapValue?.fields;
+      if (!password?.updateTime || !activation?.updateTime ||
+          password.fields?.userId?.stringValue !== uid || activation.fields?.userId?.stringValue !== uid ||
+          activation.fields?.stagedUpdateTime?.timestampValue !== password.updateTime ||
+          !["kty", "crv", "x"].every((key) => googleProof?.[key]?.stringValue &&
+            googleProof[key].stringValue === passwordProof?.[key]?.stringValue)) throw new Error();
+      identityChecks = [
+        { verify: documentName("crypto-identity-claims", uid), currentDocument: { updateTime: identity.updateTime } },
+        { verify: documentName("crypto-password-staging", uid), currentDocument: { updateTime: password.updateTime } },
+        { verify: documentName("crypto-password-activations", uid), currentDocument: { updateTime: activation.updateTime } }
+      ];
+    } else {
+      identityChecks = initialIdentityClaim(uid, "google", documentName);
+    }
     await commit([
       ...sessionChecks,
       { verify: documentName("crypto-google-staging", uid), currentDocument: { updateTime: stage.updateTime } },
       { verify: documentName("crypto-google-salts", uid), currentDocument: { updateTime: reservation.updateTime } },
-      ...initialIdentityClaim(uid, "google", documentName),
+      ...identityChecks,
       { update: { name: documentName("crypto-google-activations", uid), fields: {
         userId: { stringValue: uid }, stagedUpdateTime: { timestampValue: stage.updateTime }
       } }, currentDocument: { exists: false } }

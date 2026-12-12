@@ -1,17 +1,18 @@
 import { useState } from "react";
 import Dialog from "./Dialog";
 
-export default function PasswordKeyBridgeDialog({ email, mode, busy, message, onContinue, onLegacyUnlock, onSkip }) {
+export default function PasswordKeyBridgeDialog({ email, mode, busy, message, onContinue, onLegacyUnlock, onGoogleEnroll, onSkip }) {
   const [legacyPassword, setLegacyPassword] = useState("");
-  if (mode === "legacy") {
+  if (mode === "legacy" || mode === "google-enroll") {
     return (
       <Dialog ariaLabel="Unlock existing encrypted keys" onClose={onSkip}
         closeOnBackdrop={!busy} closeOnEscape={!busy} className="confirm-dialog">
-        <form onSubmit={(event) => { event.preventDefault(); void onLegacyUnlock(legacyPassword); }}>
+        <form onSubmit={(event) => { event.preventDefault(); void (mode === "google-enroll" ? onGoogleEnroll : onLegacyUnlock)(legacyPassword); }}>
           <h3 className="confirm-dialog-title">Unlock existing encrypted keys</h3>
           <p className="confirm-dialog-message">
-            Your existing keys use a different recovery password. Enter it to unlock your messages.
-            Your existing slot will not be changed.
+            {mode === "google-enroll"
+              ? "Enter the password that currently unlocks your encrypted keys to enable Google access to the same keys."
+              : "Your existing keys use a different recovery password. Enter it to unlock your messages. Your existing slot will not be changed."}
           </p>
           <label>
             Previous recovery password
