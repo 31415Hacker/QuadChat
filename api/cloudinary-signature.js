@@ -4,6 +4,7 @@ import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getDatabase } from "firebase-admin/database";
 import { requireSessionRequest } from "../server/signup/session-guard.js";
+import { MAX_PROFILE_PHOTO_BYTES, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB } from "../src/config/uploadLimits.js";
 
 const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
 
@@ -13,9 +14,9 @@ if (!getApps().length) {
   });
 }
 
-const MAX_MESSAGE_BYTES = 50 * 1024 * 1024; // 50 MB
-const MAX_VOICE_BYTES = 50 * 1024 * 1024; // 50 MB
-const MAX_PROFILE_BYTES = 5 * 1024 * 1024; // 5 MB
+const MAX_MESSAGE_BYTES = MAX_UPLOAD_BYTES;
+const MAX_VOICE_BYTES = MAX_UPLOAD_BYTES;
+const MAX_PROFILE_BYTES = MAX_PROFILE_PHOTO_BYTES;
 const MAX_ENCRYPTED_BYTES = MAX_MESSAGE_BYTES + Math.ceil(MAX_MESSAGE_BYTES / (4 * 1024 * 1024)) * 16;
 
 // Types that can carry active content and are never allowed, no matter what
@@ -63,7 +64,7 @@ function validateUpload(metadata) {
   if (size > sizeLimit) {
     return kind === "profile"
       ? "Profile pictures must be 5 MB or smaller."
-      : "Files must be 50 MB or smaller.";
+      : `Files must be ${MAX_UPLOAD_MB} MB or smaller.`;
   }
 
   if (BLOCKED_TYPES.has(fileType)) {

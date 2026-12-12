@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import Dialog from "./Dialog.jsx";
+import { maxAttachmentBytes, maxAttachmentMegabytes } from "../constants.js";
 
 const PRESETS = {
   pen: { size: 4, opacity: 100 },
@@ -94,8 +95,8 @@ export default function ImageEditor({ attachment, onSave, onClose }) {
         setSaving(false);
         return;
       }
-      if (blob.size > 50 * 1024 * 1024) {
-        setError("The edited image exceeds the 50 MB attachment limit.");
+      if (blob.size > maxAttachmentBytes) {
+        setError(`The edited image exceeds the ${maxAttachmentMegabytes} MB attachment limit.`);
         setSaving(false);
         return;
       }

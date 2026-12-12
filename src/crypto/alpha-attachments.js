@@ -1,7 +1,8 @@
 import { encryptMedia, decryptMedia } from "./media.js";
 import { MEDIA_CHUNK_SIZE } from "./primitives.js";
+import { MAX_UPLOAD_BYTES } from "../config/uploadLimits.js";
 
-export const MAX_ALPHA_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+export const MAX_ALPHA_ATTACHMENT_BYTES = MAX_UPLOAD_BYTES;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const CLOUD = /^[A-Za-z0-9_-]{1,128}$/;
 const BLOCKED_TYPES = new Set(["text/html", "application/xhtml+xml", "text/javascript", "application/javascript",

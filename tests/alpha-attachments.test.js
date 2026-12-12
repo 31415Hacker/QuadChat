@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
-import { createAlphaAttachment, fetchAlphaCiphertext, openAlphaAttachment, isAlphaCiphertextUrl, safeAlphaMediaType, alphaMediaBlobType, mediaTypeHeader, resolveMediaType, validateAlphaFile } from "../src/crypto/alpha-attachments.js";
+import { createAlphaAttachment, fetchAlphaCiphertext, openAlphaAttachment, isAlphaCiphertextUrl, safeAlphaMediaType, alphaMediaBlobType, mediaTypeHeader, resolveMediaType, validateAlphaFile, MAX_ALPHA_ATTACHMENT_BYTES } from "../src/crypto/alpha-attachments.js";
 import { MEDIA_CHUNK_SIZE } from "../src/crypto/primitives.js";
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_MB } from "../src/config/uploadLimits.js";
 import { encodeAlphaMediaMessage, decodeAlphaMediaMessage } from "../src/crypto/alpha-media-message.js";
 import { readAlphaTextMessage, writeAlphaTextMessage } from "../src/crypto/alpha-message.js";
 
@@ -121,13 +122,30 @@ test("decrypted media type comes from the container, not the sender's label", as
 });
 
 test("four maximum-size file manifests fit within the encrypted message limit", () => {
+  const chunkCount = Math.ceil(MAX_UPLOAD_BYTES / MEDIA_CHUNK_SIZE);
   const attachments = Array.from({ length: 4 }, (_, index) => ({
     name: `${"x".repeat(240)}${index}.bin`, type: "application/octet-stream",
     manifest: { v: 2, channelId: "group", keyVersion: 2, mediaId: `media${index}`,
-      size: 50 * 1024 * 1024, type: "application/octet-stream", location: makeUrl(index),
-      chunks: Array(13).fill("A".repeat(16)) }
+      size: MAX_UPLOAD_BYTES, type: "application/octet-stream", location: makeUrl(index),
+      chunks: Array(chunkCount).fill("A".repeat(16)) }
   }));
   const encoded = encodeAlphaMediaMessage({ text: "😀".repeat(250), attachments });
   assert.ok(new TextEncoder().encode(encoded).length <= 12000);
   assert.equal(decodeAlphaMediaMessage(encoded).attachments.length, 4);
+});
+
+test("the upload cap is shared and enforced at exactly the configured megabyte value", () => {
+  assert.equal(MAX_UPLOAD_MB, 100);
+  assert.equal(MAX_UPLOAD_BYTES, 100 * 1024 * 1024);
+  assert.equal(MAX_ALPHA_ATTACHMENT_BYTES, MAX_UPLOAD_BYTES);
+
+  const atCap = new File([new Uint8Array(0)], "clip.mp4", { type: "video/mp4" });
+  Object.defineProperty(atCap, "size", { value: MAX_UPLOAD_BYTES });
+  assert.equal(validateAlphaFile(atCap), true);
+
+  for (const over of [MAX_UPLOAD_BYTES + 1, MAX_UPLOAD_BYTES * 2]) {
+    const oversized = new File([new Uint8Array(0)], "clip.mp4", { type: "video/mp4" });
+    Object.defineProperty(oversized, "size", { value: over });
+    assert.throws(() => validateAlphaFile(oversized), /Encrypted attachment unavailable/);
+  }
 });

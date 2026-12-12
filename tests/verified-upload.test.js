@@ -6,6 +6,7 @@ import { initializeApp } from "firebase-admin/app";
 initializeApp({ projectId: "quadchat-test" });
 process.env.FIREBASE_SERVICE_ACCOUNT_KEY = "{}";
 const { handleCloudinarySignature } = await import("../api/cloudinary-signature.js");
+import { MAX_UPLOAD_BYTES } from "../src/config/uploadLimits.js";
 const sid = "bfb40273-2b78-4fb4-a80a-bb5199f531ed";
 const identity = { uid: "alice", sessionId: sid };
 const records = new Map();
@@ -88,9 +89,10 @@ test("accepts an audio WebM when Cloudinary omits audio stream details", async (
 
 test("encrypted uploads accept only anonymous ciphertext metadata and account for chunk authentication tags", async () => {
   Object.assign(process.env, { VITE_CLOUDINARY_CLOUD_NAME: "cloud", VITE_CLOUDINARY_UPLOAD_PRESET: "preset", CLOUDINARY_API_KEY: "key", CLOUDINARY_API_SECRET: "secret" });
+  const maxCiphertextBytes = MAX_UPLOAD_BYTES + Math.ceil(MAX_UPLOAD_BYTES / (4 * 1024 * 1024)) * 16;
   const request = { method: "POST", headers: { authorization: "Bearer token" },
     body: { kind: "encrypted", fileName: "encrypted.dat", fileType: "application/octet-stream",
-      fileSize: 50 * 1024 * 1024 + 13 * 16 } };
+      fileSize: maxCiphertextBytes } };
   const signed = response();
   await handleCloudinarySignature(request, signed, { auth, store });
   assert.equal(signed.code, 200);
@@ -107,5 +109,24 @@ test("encrypted uploads accept only anonymous ciphertext metadata and account fo
     const rejected = response();
     await handleCloudinarySignature({ ...request, body: { ...request.body, ...bad } }, rejected, { auth, store });
     assert.equal(rejected.code, 400);
+  }
+});
+
+test("plain message and voice uploads stop at the shared 100 MB cap", async () => {
+  Object.assign(process.env, { VITE_CLOUDINARY_CLOUD_NAME: "cloud", VITE_CLOUDINARY_UPLOAD_PRESET: "preset", CLOUDINARY_API_KEY: "key", CLOUDINARY_API_SECRET: "secret" });
+  for (const [kind, fileName, fileType] of [
+    ["message", "clip.mp4", "video/mp4"],
+    ["voice", "voice.webm", "audio/webm"]
+  ]) {
+    const atCap = response();
+    await handleCloudinarySignature({ method: "POST", headers: { authorization: "Bearer token" },
+      body: { kind, fileName, fileType, fileSize: MAX_UPLOAD_BYTES } }, atCap, { auth, store });
+    assert.equal(atCap.code, 200);
+
+    const overCap = response();
+    await handleCloudinarySignature({ method: "POST", headers: { authorization: "Bearer token" },
+      body: { kind, fileName, fileType, fileSize: MAX_UPLOAD_BYTES + 1 } }, overCap, { auth, store });
+    assert.equal(overCap.code, 400);
+    assert.match(overCap.body.error, /100 MB or smaller/);
   }
 });

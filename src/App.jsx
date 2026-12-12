@@ -49,6 +49,7 @@ import {
   CHANNELS,
   maxAttachments,
   maxAttachmentBytes,
+  maxAttachmentMegabytes,
   PAGE_SIZE,
   MAX_MESSAGES,
   supportsRecording,
@@ -3535,7 +3536,7 @@ export default function App() {
           return true;
         }
 
-        setError("Files must be 50 MB or smaller.");
+        setError(`Files must be ${maxAttachmentMegabytes} MB or smaller.`);
         return false;
       });
 
@@ -3998,7 +3999,7 @@ export default function App() {
     });
 
     if (file.size > maxAttachmentBytes) {
-      setError("Voice message is too large (max 50 MB).");
+      setError(`Voice message is too large (max ${maxAttachmentMegabytes} MB).`);
       return;
     }
 

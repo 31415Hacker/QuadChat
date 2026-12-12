@@ -1,3 +1,5 @@
+import { MAX_UPLOAD_BYTES } from "../../src/config/uploadLimits.js";
+
 // Callers cannot supply Firestore paths, field masks, author IDs, or arbitrary fields.
 const CHANNELS = new Set(["group", "updates", "suggestions"]);
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -134,7 +136,7 @@ export async function routeTextMessage(body, identity, {
       if (!asset?.updateTime || fields?.uid?.stringValue !== uid || fields?.verified?.booleanValue !== true ||
           parsed.protocol !== "https:" || parsed.hostname !== "res.cloudinary.com" ||
           !parsed.pathname.includes("/authenticated/") || parsed.username || parsed.password ||
-          !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > 50 * 1024 * 1024 ||
+          !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > MAX_UPLOAD_BYTES ||
           typeof fields?.name?.stringValue !== "string" || fields.name.stringValue.length > 255 ||
           typeof fields?.mimeType?.stringValue !== "string" || fields.mimeType.stringValue.length > 100 ||
           (body.action === "createVoice" && !fields.mimeType.stringValue.startsWith("audio/"))) {

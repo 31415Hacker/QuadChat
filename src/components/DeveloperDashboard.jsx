@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Eye, EyeOff, RefreshCw } from "lucide-react";
 import appPackage from "../../package.json";
+import { maxAttachmentMegabytes, maxProfilePhotoBytes } from "../constants.js";
 
 const QUADCHAT_STARTED_AT = new Date("2026-06-01T10:02:08.000Z");
 
 const applicationLimits = [
   ["Message", "2,500 characters"],
-  ["General / voice upload", "50 MB"],
-  ["Profile image", "5 MB"],
+  ["General / voice upload", `${maxAttachmentMegabytes} MB`],
+  ["Profile image", `${maxProfilePhotoBytes / (1024 * 1024)} MB`],
   ["Group-call title", "50 characters"],
   ["Signup requests", "5 per email / hour"],
   ["Create or invite calls", "10 per user / minute"],
