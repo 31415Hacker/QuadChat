@@ -92,7 +92,7 @@ import { loadChannelDelivery, loadMemberChannelKey, loadStagedGoogleSlot, loadSt
 import { fromBase64 } from "./crypto/primitives.js";
 import { clearGoogleSessionRecovery, readGoogleSessionRecovery, saveGoogleSessionRecovery } from "./crypto/google-session-recovery.js";
 import { recoveryStep } from "./crypto/recovery-diagnostics.js";
-import { automaticPasswordRecovery } from "./crypto/automatic-password-recovery.js";
+import { automaticPasswordRecovery, needsGoogleBridge } from "./crypto/automatic-password-recovery.js";
 import { readAlphaTextMessage, writeAlphaTextMessage } from "./crypto/alpha-message.js";
 import { decodeAlphaAnnouncement, encodeAlphaAnnouncement, isAlphaCommand, resolveAlphaCommand } from "./crypto/alpha-command.js";
 import { decodeAlphaReply, encodeAlphaReply } from "./crypto/alpha-reply.js";
@@ -153,6 +153,7 @@ import {
   GamingPostModal
 } from "./components/Modals.jsx";
 import ConfirmDialog from "./components/ConfirmDialog.jsx";
+import PasswordKeyBridgeDialog from "./components/PasswordKeyBridgeDialog.jsx";
 import PollModal from "./components/PollModal.jsx";
 import {
   ScreenShareRequestBanner,
@@ -264,6 +265,10 @@ export default function App() {
   const [draftName, setDraftName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [passwordKeyBridge, setPasswordKeyBridge] = useState(null);
+  const [passwordKeyBridgeBusy, setPasswordKeyBridgeBusy] = useState(false);
+  const [passwordKeyBridgeMessage, setPasswordKeyBridgeMessage] = useState("");
+  const passwordKeyBridgeRef = useRef(null);
   const [message, setMessage] = useState("");
   const [pendingFiles, setPendingFiles] = useState([]);
   const [messages, setMessages] = useState([]);
@@ -1152,6 +1157,9 @@ export default function App() {
       } else {
         clearSessionUserId();
         setSessionUserId("");
+        passwordKeyBridgeRef.current = null;
+        setPasswordKeyBridge(null);
+        setPasswordKeyBridgeMessage("");
       }
     }
     syncAuthRef.current = syncAuth;
@@ -2372,7 +2380,7 @@ export default function App() {
   }
 
   async function recoverAlphaPassword(sessionUser, passwordValue) {
-    if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true") return;
+    if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true") return "disabled";
     try {
       const outcome = await automaticPasswordRecovery({ uid: sessionUser.uid, password: passwordValue }, {
         readActivated: (uid) => loadStagedPasswordSlot(db, uid, alphaRestOptions()),
@@ -2385,16 +2393,103 @@ export default function App() {
         setAlphaKeyringGeneration((value) => value + 1);
         await registerAlphaRecipient(sessionUser, "password");
       }
+      return outcome;
     } catch (error) {
-      setError(error?.code === "alpha-crypto-unsupported"
-        ? "Signed in, but this browser does not support encrypted-key recovery."
-        : "Signed in, but encrypted-key recovery is unavailable.");
+      if (error?.code === "alpha-crypto-unsupported") {
+        setError("Signed in, but this browser does not support encrypted-key recovery.");
+        return "failed";
+      }
+      if (!await supportsSlotProof()) {
+        setError("Signed in, but this browser does not support encrypted-key recovery.");
+        return "failed";
+      }
+      if (await detectPasswordGoogleBridge(sessionUser.uid)) return "bridge";
+      setError("Signed in, but encrypted-key recovery is unavailable.");
+      return "failed";
     }
   }
 
-  async function provisionAlphaPassword(passwordValue, sessionUser = user) {
-    if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true" || !sessionUser || !passwordValue ||
-        auth.currentUser?.uid !== sessionUser.uid) throw new Error("Password setup unavailable.");
+  // A password sign-in can only attach a slot to a keyring it can open. When
+  // Google created the identity, offer to open it once through Google and then
+  // wrap the same key with the password the member just typed.
+  async function detectPasswordGoogleBridge(uid) {
+    try {
+      const [slots, googleStage, passwordStage] = await Promise.all([
+        loadUserSlots(db, uid),
+        readGoogleStage(db, uid, alphaRestOptions()),
+        loadStagedPasswordSlot(db, uid, alphaRestOptions())
+      ]);
+      return needsGoogleBridge({ slots, googleStage, passwordStage });
+    } catch {
+      return false;
+    }
+  }
+
+  function offerPasswordKeyBridge(outcome, sessionUser, bridgeEmail, bridgePassword) {
+    if (outcome !== "bridge") {
+      passwordKeyBridgeRef.current = null;
+      setPasswordKeyBridge(null);
+      setPasswordKeyBridgeMessage("");
+      return false;
+    }
+    passwordKeyBridgeRef.current = { uid: sessionUser.uid, email: bridgeEmail, password: bridgePassword };
+    setPasswordKeyBridgeMessage("");
+    setPasswordKeyBridge({ uid: sessionUser.uid, email: bridgeEmail });
+    return true;
+  }
+
+  async function completePasswordKeyBridge() {
+    const bridge = passwordKeyBridgeRef.current;
+    if (!bridge || passwordKeyBridgeBusy) return;
+    setPasswordKeyBridgeBusy(true);
+    setPasswordKeyBridgeMessage("");
+    setError("");
+    authFlowRef.current = true;
+    try {
+      const credential = await signInWithPopup(auth, googleProvider);
+      if (credential.user.uid !== bridge.uid) {
+        throw Object.assign(new Error("Use the Google account linked to this QuadChat account."), { code: "bridge/wrong-account" });
+      }
+      const freshCredential = await credential.user.getIdToken();
+      const sessionUser = await bootstrapFreshSession(auth, db, credential.user);
+      if (sessionUser.uid !== bridge.uid) throw new Error("Use the Google account linked to this QuadChat account.");
+      await recoverAlphaGoogleKeyring(sessionUser, freshCredential);
+      await attachAlphaPasswordSlot(bridge.password, sessionUser);
+      passwordKeyBridgeRef.current = null;
+      setPasswordKeyBridge(null);
+      setPassword("");
+    } catch (error) {
+      if (auth.currentUser?.uid !== bridge.uid) {
+        // The popup switched accounts (or replaced the session and then failed);
+        // never leave someone signed in as the wrong identity.
+        await signOutOfFirebase(auth).catch(() => {});
+        passwordKeyBridgeRef.current = null;
+        setPasswordKeyBridge(null);
+        setError(error?.code === "bridge/wrong-account" ? error.message : getAuthErrorMessage(error));
+        return;
+      }
+      setPasswordKeyBridgeMessage(
+        error?.code === "auth/popup-closed-by-user" || error?.code === "auth/cancelled-popup-request"
+          ? "Google sign-in was cancelled. Try again, or skip for now."
+          : error?.message || "Could not add a password slot. Try again."
+      );
+    } finally {
+      authFlowRef.current = false;
+      setPasswordKeyBridgeBusy(false);
+      void syncAuthRef.current(auth.currentUser);
+    }
+  }
+
+  function dismissPasswordKeyBridge() {
+    if (passwordKeyBridgeBusy) return;
+    passwordKeyBridgeRef.current = null;
+    setPasswordKeyBridge(null);
+    setPasswordKeyBridgeMessage("");
+    setPassword("");
+    setError("Encrypted keys are still locked. Sign in with Google once, then add a recovery password in Settings.");
+  }
+
+  async function alphaPasswordAdapters(sessionUser) {
     const tokenResult = await recoveryStep("session", () => sessionUser.getIdTokenResult());
     const sessionId = tokenResult.claims.sessionId;
     if (typeof sessionId !== "string") throw new Error("Password setup unavailable.");
@@ -2407,13 +2502,22 @@ export default function App() {
       if (!response.ok) throw Object.assign(new Error("Password setup unavailable."), { status: response.status });
       return response.json();
     };
-    const adapters = {
+    return {
       sessionId,
-      readStage: (uid) => recoveryStep("stage-read", () => readPasswordStage(db, uid, alphaRestOptions())),
-      writeStage: (uid, slot, options) => recoveryStep("stage-write", () => writePasswordStage(db, uid, slot, { ...options, ...alphaRestOptions() })),
-      issueNonce: (body) => recoveryStep("nonce", async () => (await post("/alpha/proof-nonce", body)).nonce),
-      activate: (proof) => recoveryStep("activation", () => post("/alpha/activate-password", proof))
+      adapters: {
+        sessionId,
+        readStage: (uid) => recoveryStep("stage-read", () => readPasswordStage(db, uid, alphaRestOptions())),
+        writeStage: (uid, slot, options) => recoveryStep("stage-write", () => writePasswordStage(db, uid, slot, { ...options, ...alphaRestOptions() })),
+        issueNonce: (body) => recoveryStep("nonce", async () => (await post("/alpha/proof-nonce", body)).nonce),
+        activate: (proof) => recoveryStep("activation", () => post("/alpha/activate-password", proof))
+      }
     };
+  }
+
+  async function provisionAlphaPassword(passwordValue, sessionUser = user) {
+    if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true" || !sessionUser || !passwordValue ||
+        auth.currentUser?.uid !== sessionUser.uid) throw new Error("Password setup unavailable.");
+    const { adapters } = await alphaPasswordAdapters(sessionUser);
     const existingSlots = await recoveryStep("slot-read", () => loadUserSlots(db, sessionUser.uid));
     if (!existingSlots) {
       await alphaKeyringRef.current.bootstrapPassword(sessionUser.uid, passwordValue, adapters);
@@ -2426,6 +2530,17 @@ export default function App() {
     }
   }
 
+  // Attach a password slot to an already-unlocked keyring (the Google bridge).
+  // Never bootstrap here: a fresh random key would shadow the Google identity.
+  async function attachAlphaPasswordSlot(passwordValue, sessionUser = user) {
+    if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true" || !sessionUser || !passwordValue ||
+        auth.currentUser?.uid !== sessionUser.uid) throw new Error("Password setup unavailable.");
+    const { adapters } = await alphaPasswordAdapters(sessionUser);
+    const proof = await alphaKeyringRef.current.preparePasswordSlot(sessionUser.uid, passwordValue, adapters);
+    await adapters.activate(proof);
+    await recoveryStep("registration", () => registerAlphaRecipient(sessionUser, "password"));
+  }
+
   async function unlockAlphaPassword(passwordValue) {
     if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true" || !user || !passwordValue) throw new Error("Password recovery unavailable.");
     if (!await alphaKeyringRef.current.unlockPassword(user.uid, passwordValue)) throw new Error("Password recovery unavailable.");
@@ -2433,8 +2548,8 @@ export default function App() {
     await registerAlphaRecipient(user, "password");
   }
 
-  async function recoverAlphaGoogle(sessionUser, freshCredential) {
-    if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true") return;
+  async function recoverAlphaGoogleKeyring(sessionUser, freshCredential) {
+    if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true") return false;
     let wrappingKey;
     try {
       const slots = await loadUserSlots(db, sessionUser.uid);
@@ -2481,12 +2596,19 @@ export default function App() {
       const sessionId = (await sessionUser.getIdTokenResult()).claims.sessionId;
       saveGoogleSessionRecovery(window.sessionStorage, sessionUser.uid, sessionId, wrappingKey);
       restoredGoogleSessionRef.current = sessionId;
+      return true;
+    } finally {
+      wrappingKey?.fill(0);
+    }
+  }
+
+  async function recoverAlphaGoogle(sessionUser, freshCredential) {
+    try {
+      await recoverAlphaGoogleKeyring(sessionUser, freshCredential);
     } catch (error) {
       setError(error?.code === "alpha-crypto-unsupported"
         ? "Signed in, but this browser does not support encrypted-key recovery."
         : "Signed in, but encrypted-key recovery is unavailable.");
-    } finally {
-      wrappingKey?.fill(0);
     }
   }
 
@@ -2527,7 +2649,7 @@ export default function App() {
         const credential = await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
         const sessionUser = await bootstrapFreshSession(auth, db, credential.user);
         await saveUserProfile(sessionUser, cleanName);
-        await recoverAlphaPassword(sessionUser, cleanPassword);
+        offerPasswordKeyBridge(await recoverAlphaPassword(sessionUser, cleanPassword), sessionUser, cleanEmail, cleanPassword);
         setDraftName("");
         setEmail("");
         setPassword("");
@@ -2551,7 +2673,7 @@ export default function App() {
     try {
       const credential = await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
       const sessionUser = await bootstrapFreshSession(auth, db, credential.user);
-      await recoverAlphaPassword(sessionUser, cleanPassword);
+      offerPasswordKeyBridge(await recoverAlphaPassword(sessionUser, cleanPassword), sessionUser, cleanEmail, cleanPassword);
       setDraftName("");
       setEmail("");
       setPassword("");
@@ -5609,6 +5731,15 @@ export default function App() {
         onConfirm={() => closeConfirm(true)}
         onCancel={() => closeConfirm(false)}
       />
+      {user && passwordKeyBridge ? (
+        <PasswordKeyBridgeDialog
+          email={passwordKeyBridge.email}
+          busy={passwordKeyBridgeBusy}
+          message={passwordKeyBridgeMessage}
+          onContinue={completePasswordKeyBridge}
+          onSkip={dismissPasswordKeyBridge}
+        />
+      ) : null}
       <GamingPostModal
         showGamingPost={showGamingPost}
         setShowGamingPost={setShowGamingPost}

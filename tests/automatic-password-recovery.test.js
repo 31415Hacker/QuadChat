@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { automaticPasswordRecovery } from "../src/crypto/automatic-password-recovery.js";
+import { automaticPasswordRecovery, needsGoogleBridge } from "../src/crypto/automatic-password-recovery.js";
 
 const input = { uid: "alice", password: "fixture" };
 
@@ -27,4 +27,15 @@ test("automatic password recovery never replaces keys on denied reads, wrong pas
   await assert.rejects(automaticPasswordRecovery(input, { ...base, readOtherIdentity: async () => { throw new Error("offline"); } }));
   await assert.rejects(automaticPasswordRecovery(input, { ...base, readActivated: async () => ({}) }));
   assert.equal(bootstraps, 0);
+});
+
+test("the Google bridge is offered only for a Google identity with no password slot", () => {
+  assert.equal(needsGoogleBridge({ slots: { google: {} }, googleStage: null, passwordStage: null }), true);
+  assert.equal(needsGoogleBridge({ slots: null, googleStage: { slot: {} }, passwordStage: null }), true);
+  // A usable password slot (even when its keyring is currently locked) must not
+  // trigger a Google prompt; the password sign-in already tried it.
+  assert.equal(needsGoogleBridge({ slots: { google: {} }, googleStage: null, passwordStage: { slot: {} } }), false);
+  assert.equal(needsGoogleBridge({ slots: { password: {} }, googleStage: null, passwordStage: null }), false);
+  assert.equal(needsGoogleBridge({ slots: null, googleStage: null, passwordStage: null }), false);
+  assert.equal(needsGoogleBridge(), false);
 });
