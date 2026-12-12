@@ -4,7 +4,17 @@ import { doc, getDocFromServer } from "firebase/firestore";
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function isTransientSessionError(error) {
-  return ["unavailable", "firestore/unavailable", "deadline-exceeded", "firestore/deadline-exceeded", "auth/network-request-failed"].includes(error?.code);
+  return [
+    "unavailable",
+    "firestore/unavailable",
+    "deadline-exceeded",
+    "firestore/deadline-exceeded",
+    "auth/network-request-failed",
+    // Free-tier daily quota exhaustion clears on its own at the daily reset.
+    // Treat it as retryable instead of signing the user out.
+    "resource-exhausted",
+    "firestore/resource-exhausted"
+  ].includes(error?.code);
 }
 
 // A server read is intentional: cached data cannot establish an active session.

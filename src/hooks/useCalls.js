@@ -43,7 +43,8 @@ export function useCalls({
   onTemporaryVoiceUnmute,
   doNotDisturb,
   isUserDoNotDisturb,
-  noiseMode
+  noiseMode,
+  callsView = false
 }) {
   const [callStatus, setCallStatus] = useState("idle");
   const [callPartnerId, setCallPartnerId] = useState(null);
@@ -1551,14 +1552,24 @@ export function useCalls({
       } finally { loading = false; }
     };
     refreshCallsRef.current = refresh;
+    // The call list is only rendered in the calls view, and is only needed to
+    // resolve call ownership while a group call is active. Polling it for every
+    // signed-in tab around the clock burned the free Firestore read quota
+    // (three reads per poll, every 15 seconds), so idle tabs now cost nothing.
+    if (!callsView && !activeGroupCallKey) {
+      return () => {
+        cancelled = true;
+        refreshCallsRef.current = null;
+      };
+    }
     refresh();
-    const timer = setInterval(refresh, 15_000);
+    const timer = setInterval(refresh, 30_000);
     return () => {
       cancelled = true;
       clearInterval(timer);
       refreshCallsRef.current = null;
     };
-  }, [user, sessionUserId]);
+  }, [user, sessionUserId, callsView, activeGroupCallKey]);
 
   async function createGroupCall({ title = "", password = "" } = {}) {
     const { callKey } = await callApi(user, "create-call", { title: title.trim() || "Group call", password });
@@ -1587,7 +1598,16 @@ export function useCalls({
 
   async function joinSessionGroupCall(sessionTitle = "") {
     const now = Date.now();
-    const existing = activeCalls.find(
+    // The list is not polled while the calls view is closed, so resolve the
+    // session's existing call against a fresh snapshot instead of stale state.
+    let calls = activeCalls;
+    try {
+      const result = await callApi(user, "list-calls");
+      if (Array.isArray(result.calls)) calls = result.calls;
+    } catch {
+      // Fall back to the last known list if the call service is unavailable.
+    }
+    const existing = calls.find(
       (call) =>
         !call.isProtected && !call.needsRecreation &&
         call.ownerId === sessionUserId &&

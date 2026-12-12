@@ -244,6 +244,7 @@ export default function App() {
   const [sessionUserId, setSessionUserId] = useState(readSessionUserId);
   const [isAuthReady, setIsAuthReady] = useState(false);
   const [sessionValidationPending, setSessionValidationPending] = useState(false);
+  const [sessionValidationNote, setSessionValidationNote] = useState("");
   const [isProfilesReady, setIsProfilesReady] = useState(false);
   const [isInitialMessagesReady, setIsInitialMessagesReady] = useState(false);
   const [authView, setAuthView] = useState("signin");
@@ -542,12 +543,15 @@ export default function App() {
     }
     let cancelled = false;
     const refresh = async () => {
+      // Every poll wakes one Durable Object per profile, and Durable Object
+      // duration has its own free daily cap. A hidden tab has nothing to show.
+      if (document.visibilityState !== "visible") return;
       const userIds = profileIdsKey.split("|").filter((userId) => userId && userId !== sessionUserId);
       const connectedUserIds = await getCompanionCallAvailability(user, userIds);
       if (!cancelled) setCompanionConnectedUserIds(new Set(connectedUserIds));
     };
     refresh();
-    const interval = window.setInterval(refresh, 15_000);
+    const interval = window.setInterval(refresh, 60_000);
     return () => {
       cancelled = true;
       window.clearInterval(interval);
@@ -737,7 +741,8 @@ export default function App() {
     onTemporaryVoiceUnmute: clearTemporaryVoiceMute,
     doNotDisturb: currentProfile?.doNotDisturb === true,
     isUserDoNotDisturb: (uid) => profilesRef.current[uid]?.doNotDisturb === true,
-    noiseMode
+    noiseMode,
+    callsView
   });
 
   useEffect(() => {
@@ -1060,10 +1065,16 @@ export default function App() {
             setUser(null);
             setIsAuthReady(false);
             setSessionValidationPending(true);
+            setSessionValidationNote(
+              error?.code === "resource-exhausted" || error?.code === "firestore/resource-exhausted"
+                ? "QuadChat has reached its daily usage limit. It restores automatically after the daily reset."
+                : ""
+            );
             retryTimer = setTimeout(() => { void syncAuth(auth.currentUser); }, 5000);
             return;
           }
           setSessionValidationPending(false);
+          setSessionValidationNote("");
           setError("Your session is invalid or unavailable. Please sign in again.");
           clearSessionUserId();
           await signOutOfFirebase(auth);
@@ -1100,6 +1111,7 @@ export default function App() {
       }
       if (!active || run !== generation || authFlowRef.current || auth.currentUser !== firebaseUser) return;
       setSessionValidationPending(false);
+      setSessionValidationNote("");
       setUser(firebaseUser);
       setIsAuthReady(true);
       setIsProfilesReady(!firebaseUser);
@@ -4998,7 +5010,7 @@ export default function App() {
   }, [activeChannel, sessionUserId]);
 
   if (!isAuthReady) {
-    return <AppLoadingScreen message={sessionValidationPending ? "Waiting for a connection to verify your session…" : "Checking your session…"} />;
+    return <AppLoadingScreen message={sessionValidationNote || (sessionValidationPending ? "Waiting for a connection to verify your session…" : "Checking your session…")} />;
   }
 
   if (isDashboardRoute) {

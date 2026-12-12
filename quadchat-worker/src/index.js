@@ -2445,8 +2445,12 @@ export class CompanionRelay extends DurableObject {
   }
 }
 
-// Two Firestore reads per connected session at each idle check.
-const PRESENCE_SESSION_CHECK_MS = 60_000;
+// Two Firestore reads per connected session at each idle check, and every check
+// also wakes the Durable Object. Five minutes keeps the free daily Firestore
+// read quota intact; Firestore rules already require an active session for
+// every client read and write, so this interval only decides how quickly a
+// stale presence socket is closed.
+const PRESENCE_SESSION_CHECK_MS = 5 * 60_000;
 
 export class PresenceServer extends DurableObject {
   constructor(state, env) {

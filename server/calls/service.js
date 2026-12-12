@@ -31,7 +31,16 @@ function publishingAllowed(profile, mute, now) {
 }
 
 export function createCallService({ auth, store, database, rooms, makeToken, now = Date.now }) {
-  async function member(req) {
+  // Membership lookups are safe to cache briefly because every request still
+  // verifies the server-owned session below, and credential issuance
+  // (`livekit-token`) always re-reads them. `list-calls` and `renew-call` run on
+  // a client poll and were each costing two extra reads against the free
+  // Firestore daily quota.
+  const MEMBER_CACHE_TTL_MS = 60_000;
+  const MEMBER_CACHE_MAX = 500;
+  const memberCache = new Map();
+
+  async function member(req, { cacheProfile = false } = {}) {
     const header = req.headers.authorization;
     if (!header?.startsWith("Bearer ")) throw failure(401, "Not authenticated");
     let token;
@@ -42,16 +51,28 @@ export function createCallService({ auth, store, database, rooms, makeToken, now
       throw failure(401, "Sign in again to access calls");
     }
     await requireActiveSession(token, store);
+    if (cacheProfile) {
+      const cached = memberCache.get(token.uid);
+      if (cached && cached.expiresAt > now()) {
+        return { uid: token.uid, profile: cached.profile, name: cached.name };
+      }
+    }
     const [doc, tombstone] = await Promise.all([
       store.doc(`users/${token.uid}`).get(),
       store.doc(`deleted-users/${token.uid}`).get()
     ]);
     if (!doc.exists || tombstone.exists || doc.data().banned === true) {
+      memberCache.delete(token.uid);
       throw failure(403, "An active, approved membership is required");
     }
     // Profile creation is approval-gated by Firestore/server signup. Existing
     // profiles include legacy members and accounts provisioned by an admin.
-    return { uid: token.uid, profile: doc.data(), name: doc.data().displayName || token.name || token.uid };
+    const result = { uid: token.uid, profile: doc.data(), name: doc.data().displayName || token.name || token.uid };
+    if (cacheProfile) {
+      if (memberCache.size >= MEMBER_CACHE_MAX) memberCache.clear();
+      memberCache.set(token.uid, { profile: result.profile, name: result.name, expiresAt: now() + MEMBER_CACHE_TTL_MS });
+    }
+    return result;
   }
 
   function key(value) {
@@ -117,7 +138,9 @@ export function createCallService({ auth, store, database, rooms, makeToken, now
   }
 
   async function handle(action, req) {
-    const caller = await member(req);
+    const caller = await member(req, {
+      cacheProfile: action === "list-calls" || action === "renew-call"
+    });
     const body = req.body || {};
     if (action === "list-calls") {
       const entries = (await database.ref("call-directory").get()).val() || {};
