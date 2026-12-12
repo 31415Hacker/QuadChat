@@ -24,7 +24,6 @@ import { useEffect, useState } from "react";
 import { getInitials, getProfileName } from "../utils/names.js";
 import { NOISE_MODES, NOISE_MODE_LABELS, NOISE_MODE_HINTS } from "../utils/noiseSuppression.js";
 import {
-  MEDIA_AUTO_LOAD_LIMITS,
   MEDIA_QUALITY_LABELS,
   MEDIA_QUALITY_PREFERENCES,
   formatMediaSize
@@ -219,6 +218,7 @@ export default function SettingsPage({
   setMediaQualityPreference,
   detectedMediaQuality,
   resolvedMediaQuality,
+  mediaLimits,
   ringtoneVolume,
   setRingtoneVolume,
   appSettings,
@@ -797,7 +797,7 @@ export default function SettingsPage({
                     <div className="dm-sound-options">
                       {MEDIA_QUALITY_PREFERENCES.map((mode) => {
                         const effective = mode === "auto" ? resolvedMediaQuality : mode;
-                        const limits = MEDIA_AUTO_LOAD_LIMITS[effective];
+                        const limits = mediaLimits[effective];
                         return (
                           <label className="dm-sound-option" key={mode}>
                             <input

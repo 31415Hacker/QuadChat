@@ -112,11 +112,13 @@ import { startCallRingtone, stopCallRingtone, unlockCallAudio, resumeCallAudio, 
 import { playDmReceiveSound, setDmSoundPreference } from "./utils/dmSound.js";
 import { getStoredNoiseMode, NOISE_MODES } from "./utils/noiseSuppression.js";
 import {
+  MEDIA_AUTO_LOAD_LIMITS,
   connectionInfo,
   connectionQualityFor,
   detectConnectionQuality,
   readAutoLoadMediaPreference,
   readMediaQualityPreference,
+  resolveMediaLimits,
   resolveMediaQuality,
   writeAutoLoadMediaPreference,
   writeMediaQualityPreference
@@ -326,6 +328,7 @@ export default function App() {
   const [autoLoadMedia, setAutoLoadMedia] = useState(() => readAutoLoadMediaPreference());
   const [mediaQualityPreference, setMediaQualityPreference] = useState(() => readMediaQualityPreference());
   const [detectedMediaQuality, setDetectedMediaQuality] = useState(() => detectConnectionQuality());
+  const [mediaLimits, setMediaLimits] = useState(MEDIA_AUTO_LOAD_LIMITS);
   const [uiScale, setUiScale] = useState(() => {
     const stored = localStorage.getItem("quadchat-ui-scale");
     const value = Number(stored);
@@ -1404,6 +1407,7 @@ export default function App() {
     const unsubscribe = onSnapshot(
       appSettingsRef,
       (snapshot) => {
+        setMediaLimits(resolveMediaLimits(snapshot.data()?.mediaAutoLoad));
         setAppSettings({
           signupEnabled: snapshot.exists()
             ? snapshot.data().signupEnabled !== false
@@ -5363,6 +5367,7 @@ export default function App() {
                     isDmChannel={isDmChannelId(activeChannel)}
                     autoLoadMedia={autoLoadMedia}
                     mediaQuality={resolvedMediaQuality}
+                    mediaLimits={mediaLimits}
                   />
                   {Object.keys(typingUsers).length > 0 ? (
                     <div className="typing-indicator">
@@ -5526,6 +5531,7 @@ export default function App() {
            setMediaQualityPreference={setMediaQualityPreference}
            detectedMediaQuality={detectedMediaQuality}
            resolvedMediaQuality={resolvedMediaQuality}
+           mediaLimits={mediaLimits}
            ringtoneVolume={ringtoneVolume}
            setRingtoneVolume={setRingtoneVolume}
            appSettings={appSettings}

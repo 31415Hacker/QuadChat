@@ -79,7 +79,7 @@ async function downloadEncryptedAttachments(attachments, { channelId, getChannel
   }
 }
 
-function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGeneration, voice, onPreviewFile, autoLoadMedia, mediaQuality }) {
+function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGeneration, voice, onPreviewFile, autoLoadMedia, mediaQuality, mediaLimits }) {
   const [url, setUrl] = useState("");
   const [mediaType, setMediaType] = useState("");
   const [busy, setBusy] = useState(false);
@@ -113,7 +113,7 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
   const mediaKind = kind === "image" ? "image" : type.startsWith("video/") ? "video" : "";
   const declaredSize = Number(attachment?.manifest?.size);
   const autoLoadEligible = !voice && Boolean(mediaKind) && shouldAutoLoadMedia({
-    enabled: autoLoadMedia, quality: mediaQuality, kind: mediaKind, size: declaredSize
+    enabled: autoLoadMedia, quality: mediaQuality, kind: mediaKind, size: declaredSize, limits: mediaLimits
   });
 
   // Only media that actually scrolls into view consumes the connection budget;
@@ -211,7 +211,7 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
   </div>;
 }
 
-function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, profiles, sessionUserId, knownNames, onJumpToMessage, onPreviewFile, onMedia, autoLoadMedia, mediaQuality }) {
+function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, profiles, sessionUserId, knownNames, onJumpToMessage, onPreviewFile, onMedia, autoLoadMedia, mediaQuality, mediaLimits }) {
   const [text, setText] = useState(null);
   const onMediaRef = useRef(onMedia);
   onMediaRef.current = onMedia;
@@ -252,7 +252,7 @@ function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, p
     </div> : null}
     {text?.attachments?.map((attachment, index) => <EncryptedAttachment key={index} attachment={attachment}
       channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration} voice={text.voice}
-      onPreviewFile={onPreviewFile} autoLoadMedia={autoLoadMedia} mediaQuality={mediaQuality} />)}
+      onPreviewFile={onPreviewFile} autoLoadMedia={autoLoadMedia} mediaQuality={mediaQuality} mediaLimits={mediaLimits} />)}
     {text === null && !item.pending ? <div className="message-text"><p>Encrypted message unavailable.</p></div>
       : text === null && pendingPlaintext ? <div className="message-text"><p>
         {renderMessageText(pendingPlaintext, profiles, false, sessionUserId, null, knownNames)}
@@ -289,7 +289,8 @@ const MessageItem = memo(function MessageItem({
   getChannelKey,
   keyringGeneration,
   autoLoadMedia,
-  mediaQuality
+  mediaQuality,
+  mediaLimits
 }) {
   const [showReactions, setShowReactions] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
@@ -321,7 +322,7 @@ const MessageItem = memo(function MessageItem({
     if (!autoLoadMedia) return false;
     const bytes = Number(attachment?.size);
     if (!Number.isFinite(bytes) || bytes <= 0) return true;
-    return shouldAutoLoadMedia({ enabled: true, quality: mediaQuality, kind: mediaKind, size: bytes });
+    return shouldAutoLoadMedia({ enabled: true, quality: mediaQuality, kind: mediaKind, size: bytes, limits: mediaLimits });
   }
 
   function revealMedia(key) {
@@ -726,7 +727,7 @@ const MessageItem = memo(function MessageItem({
           item={item} channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration}
           profiles={profiles} sessionUserId={sessionUserId} knownNames={knownNames} onJumpToMessage={onJumpToMessage}
           onPreviewFile={onPreviewFile} onMedia={setEncryptedAttachments}
-          autoLoadMedia={autoLoadMedia} mediaQuality={mediaQuality} />
+          autoLoadMedia={autoLoadMedia} mediaQuality={mediaQuality} mediaLimits={mediaLimits} />
       ) : item.type === "game_session_card" ? (
         <GameSessionCard data={item} sessionUserId={sessionUserId} sessionUserName={activeName} onRsvp={(status, customText) => handleRsvp(item.id, status, customText)} onJoinGroupCall={joinGroupCall} />
       ) : item.type === "poll" ? (
@@ -802,7 +803,8 @@ const MessageList = memo(function MessageList({
   getChannelKey,
   keyringGeneration,
   autoLoadMedia,
-  mediaQuality
+  mediaQuality,
+  mediaLimits
 }) {
   const firstDayRef = useRef(null);
   useEffect(() => {
@@ -917,6 +919,7 @@ const MessageList = memo(function MessageList({
                   keyringGeneration={keyringGeneration}
                   autoLoadMedia={autoLoadMedia}
                   mediaQuality={mediaQuality}
+                  mediaLimits={mediaLimits}
                 />
             );
               })}

@@ -1,3 +1,5 @@
+import { MEDIA_AUTO_LOAD_CONFIG, MEDIA_AUTO_LOAD_MAX_MB } from "../config/mediaAutoLoad.js";
+
 const MB = 1024 * 1024;
 
 export const AUTO_LOAD_MEDIA_KEY = "quadchat-auto-load-media";
@@ -6,11 +8,16 @@ export const MEDIA_QUALITY_KEY = "quadchat-media-quality";
 // Auto-loaded media is limited by a plaintext-size budget per connection class.
 // Anything above the budget stays behind an explicit tap, which is what keeps
 // slow/metered connections usable without turning every message into a button.
-export const MEDIA_AUTO_LOAD_LIMITS = Object.freeze({
-  low: Object.freeze({ image: 4 * MB, video: 8 * MB }),
-  mid: Object.freeze({ image: 10 * MB, video: 30 * MB }),
-  high: Object.freeze({ image: 20 * MB, video: 50 * MB })
-});
+// The numbers live in src/config/mediaAutoLoad.js; settings/app.mediaAutoLoad
+// can override them at runtime (see resolveMediaLimits).
+export const MEDIA_AUTO_LOAD_LIMITS = Object.freeze(
+  Object.fromEntries(
+    Object.entries(MEDIA_AUTO_LOAD_CONFIG).map(([quality, limits]) => [
+      quality,
+      Object.freeze({ image: limits.imageMB * MB, video: limits.videoMB * MB })
+    ])
+  )
+);
 
 export const MEDIA_QUALITIES = Object.freeze(["low", "mid", "high"]);
 export const MEDIA_QUALITY_PREFERENCES = Object.freeze(["auto", ...MEDIA_QUALITIES]);
@@ -67,16 +74,42 @@ export function detectConnectionQuality(navigatorLike) {
   return info ? connectionQualityFor(info) : DEFAULT_MEDIA_QUALITY;
 }
 
-export function mediaAutoLoadLimit(quality, kind) {
-  const budgets = MEDIA_AUTO_LOAD_LIMITS[isMediaQuality(quality) ? quality : DEFAULT_MEDIA_QUALITY];
+function normalizedLimitMB(value) {
+  const megabytes = Number(value);
+  if (!Number.isFinite(megabytes) || megabytes < 0) return null;
+  return Math.min(megabytes, MEDIA_AUTO_LOAD_MAX_MB) * MB;
+}
+
+// Accepts the optional Firestore override (settings/app.mediaAutoLoad) and
+// returns a complete MB table. Missing, partial, or invalid entries keep the
+// build defaults so a bad remote edit can never disable rendering.
+export function resolveMediaLimits(value) {
+  if (!value || typeof value !== "object") return MEDIA_AUTO_LOAD_LIMITS;
+  const resolved = {};
+  for (const quality of MEDIA_QUALITIES) {
+    const fallback = MEDIA_AUTO_LOAD_LIMITS[quality];
+    const tier = value[quality] && typeof value[quality] === "object" ? value[quality] : {};
+    const image = normalizedLimitMB(tier.imageMB);
+    const video = normalizedLimitMB(tier.videoMB);
+    resolved[quality] = Object.freeze({
+      image: image === null ? fallback.image : image,
+      video: video === null ? fallback.video : video
+    });
+  }
+  return Object.freeze(resolved);
+}
+
+export function mediaAutoLoadLimit(quality, kind, limits = MEDIA_AUTO_LOAD_LIMITS) {
+  const table = limits && typeof limits === "object" ? limits : MEDIA_AUTO_LOAD_LIMITS;
+  const budgets = table[isMediaQuality(quality) ? quality : DEFAULT_MEDIA_QUALITY];
   const limit = budgets?.[kind];
   return Number.isFinite(limit) ? limit : 0;
 }
 
-export function shouldAutoLoadMedia({ enabled, quality, kind, size }) {
+export function shouldAutoLoadMedia({ enabled, quality, kind, size, limits = MEDIA_AUTO_LOAD_LIMITS }) {
   const bytes = Number(size);
   if (!enabled || !Number.isFinite(bytes) || bytes <= 0) return false;
-  const limit = mediaAutoLoadLimit(quality, kind);
+  const limit = mediaAutoLoadLimit(quality, kind, limits);
   return limit > 0 && bytes <= limit;
 }
 
