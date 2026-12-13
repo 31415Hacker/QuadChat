@@ -4228,10 +4228,6 @@ export default function App() {
 
   async function sendAudioRecording(blob, duration) {
     if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") {
-      if (isRecording || isRecordingPaused) {
-        stopRecording(true);
-        return;
-      }
       if (isSending) return;
       setIsSending(true);
       setError("");
@@ -4732,6 +4728,11 @@ export default function App() {
   async function sendMessage(event) {
     event.preventDefault();
 
+    if (isRecording || isRecordingPaused) {
+      stopRecording(true);
+      return;
+    }
+
     if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") {
       if (editingMessage) {
         const text = message.trim();
@@ -4893,11 +4894,6 @@ export default function App() {
       setError("You're jinxed! Someone else must mention your @username three times to unjinx you.");
       return;
     }
-    if (isRecording || isRecordingPaused) {
-      stopRecording(true);
-      return;
-    }
-
     if (editingMessage) {
       const cleanEdit = message.trim();
       if (isSending || !sessionUserId || !activeName) return;
