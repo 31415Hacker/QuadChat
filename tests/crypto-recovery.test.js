@@ -8,6 +8,50 @@ import { sealChannelDelivery } from "../src/crypto/channel-delivery.js";
 
 globalThis.crypto ??= webcrypto;
 
+test("device recovery binds encrypted identity to its session and current activated slot", async () => {
+  const uid = "alice", session = "fixture-session";
+  const userKey = crypto.getRandomValues(new Uint8Array(32));
+  const password = await createPasswordSlot(uid, "fixture", userKey);
+  const stage = { userId: uid, slot: password, updateTime: "one", activatedUpdateTime: "one" };
+  const ring = createRecoveryKeyring({ loadSlots: async () => null, loadStagedPassword: async () => stage,
+    loadStagedGoogle: async () => null, loadChannelWrap: async () => null });
+  const deviceKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  assert.equal(deviceKey.extractable, false);
+  await ring.unlockPassword(uid, "fixture");
+  assert.equal(ring.getSlotType(uid), "password");
+  const envelope = await ring.sealDeviceRecovery(uid, session, deviceKey);
+  ring.clear();
+  await assert.rejects(ring.unlockDeviceRecovery(uid, "wrong-session", deviceKey, envelope));
+  assert.equal(await ring.unlockDeviceRecovery(uid, session, deviceKey, envelope), "password");
+  assert.equal(ring.getSlotType(uid), "password");
+  ring.clear();
+  stage.activatedUpdateTime = "different";
+  await assert.rejects(ring.unlockDeviceRecovery(uid, session, deviceKey, envelope));
+  ring.clear();
+  userKey.fill(0);
+});
+
+test("device recovery preserves the selected Google slot when both slots match", async () => {
+  const uid = "alice", session = "fixture-session";
+  const raw = crypto.getRandomValues(new Uint8Array(32));
+  const wrapping = crypto.getRandomValues(new Uint8Array(32));
+  const password = await createPasswordSlot(uid, "fixture", raw);
+  const google = await createGoogleSlot(uid, wrapping, new Uint8Array(16), raw);
+  const stage = (slot) => ({ userId: uid, slot, updateTime: "one", activatedUpdateTime: "one" });
+  const ring = createRecoveryKeyring({ loadSlots: async () => null, loadChannelWrap: async () => null,
+    loadStagedPassword: async () => stage(password), loadStagedGoogle: async () => stage(google) });
+  await ring.unlockGoogle(uid, wrapping);
+  assert.equal(ring.getSlotType(uid), "google");
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  const envelope = await ring.sealDeviceRecovery(uid, session, key);
+  ring.clear();
+  assert.equal(await ring.unlockDeviceRecovery(uid, session, key, envelope, "google"), "google");
+  assert.equal(ring.getSlotType(uid), "google");
+  ring.clear();
+  raw.fill(0);
+  wrapping.fill(0);
+});
+
 test("preparing a Google slot preserves the unlocked password identity and refuses conflicting stages", async () => {
   const userKey = crypto.getRandomValues(new Uint8Array(32));
   const wrappingKey = crypto.getRandomValues(new Uint8Array(32));

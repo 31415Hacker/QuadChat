@@ -1643,7 +1643,10 @@ export default {
             (body.action === "activate-password" && body.slotType !== "password") ||
             (body.action === "activate-google" && body.slotType !== "google")) throw new Error();
         const rate = env.PRESENCE.get(env.PRESENCE.idFromName(`alpha-key-rate:${identity.uid}`));
-        if (await rate.consumeAlphaKeyAttempt() !== true) throw new Error();
+        if (await rate.consumeAlphaKeyAttempt() !== true) {
+          return json({ error: "Too many encrypted-key requests. Please try again in a minute." }, 429,
+            { ...headers, "Retry-After": "60" });
+        }
         const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
         if (body.action === "activate-google") {
           const stage = await readFirestoreDoc(account, "crypto-google-staging", identity.uid, ["userId", "proofPublicKey"]);

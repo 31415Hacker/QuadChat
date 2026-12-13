@@ -1,6 +1,6 @@
 import { importAesKey, toBase64 } from "./primitives.js";
 import { createGoogleSlot, createPasswordSlot, unlockGoogleSlot, unlockPasswordSlot, unwrapMemberChannelKey } from "./slots.js";
-import { signSlotProof, supportsSlotProof } from "./slot-proof.js";
+import { getSlotProofPublicKey, signSlotProof, supportsSlotProof } from "./slot-proof.js";
 import { deriveChannelRecipient, recipientRegistrationDigest, supportsChannelRecipient } from "./channel-recipient.js";
 import { openChannelDelivery } from "./channel-delivery.js";
 
@@ -11,15 +11,17 @@ export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadChannelD
   let identity = null;
   let userKey = null;
   let generation = 0;
+  let recoverySlotType = null;
 
   function clear() {
     generation++;
     userKey?.fill(0);
     userKey = null;
     identity = null;
+    recoverySlotType = null;
   }
 
-  async function unlock(uid, unlockSlot, allowStagedOnly = false) {
+  async function unlock(uid, unlockSlot, allowStagedOnly = false, slotType = null) {
     clear();
     const current = generation;
     const slots = await loadSlots(uid);
@@ -39,11 +41,57 @@ export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadChannelD
     }
     userKey = raw;
     identity = uid;
+    recoverySlotType = slotType;
     return true;
   }
 
   return {
     clear,
+    getSlotType(uid) {
+      if (!userKey || identity !== uid || !recoverySlotType) throw new Error("Keyring is locked.");
+      return recoverySlotType;
+    },
+    async sealDeviceRecovery(uid, sessionId, deviceKey) {
+      if (!userKey || identity !== uid || typeof sessionId !== "string" || !sessionId || !deviceKey) throw new Error("Device recovery unavailable.");
+      const current = generation;
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const aad = new TextEncoder().encode(JSON.stringify(["quadchat-device-recovery-v1", uid, sessionId]));
+      const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, deviceKey, userKey);
+      if (current !== generation) throw new Error("Recovery cancelled.");
+      return { iv, ciphertext };
+    },
+    async unlockDeviceRecovery(uid, sessionId, deviceKey, envelope, preferredSlotType) {
+      if (!uid || !sessionId || !deviceKey || !(envelope?.iv instanceof Uint8Array) ||
+          envelope.iv.length !== 12 || !(envelope.ciphertext instanceof ArrayBuffer)) throw new Error("Device recovery unavailable.");
+      let slotType;
+      await unlock(uid, async (slots) => {
+        const [password, google] = await Promise.all([
+          loadStagedPassword ? loadStagedPassword(uid) : null,
+          loadStagedGoogle ? loadStagedGoogle(uid) : null
+        ]);
+        const active = (slot) => slot?.updateTime && slot.updateTime === slot.activatedUpdateTime && slot.slot?.proofPublicKey;
+        const aad = new TextEncoder().encode(JSON.stringify(["quadchat-device-recovery-v1", uid, sessionId]));
+        const raw = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: envelope.iv, additionalData: aad }, deviceKey, envelope.ciphertext));
+        try {
+          if (raw.length !== 32) throw new Error("Device recovery unavailable.");
+          const proof = await getSlotProofPublicKey(uid, raw);
+          const candidates = [
+            ["password", active(password) ? password.slot : slots.password],
+            ["google", active(google) ? google.slot : slots.google]
+          ];
+          if (preferredSlotType === "google") candidates.reverse();
+          slotType = candidates.find(([, slot]) => slot?.proofPublicKey?.kty === proof.kty &&
+            slot.proofPublicKey.crv === proof.crv && slot.proofPublicKey.x === proof.x)?.[0];
+          if (!slotType) throw new Error("Device recovery unavailable.");
+          return raw;
+        } catch (error) {
+          raw.fill(0);
+          throw error;
+        }
+      }, true);
+      recoverySlotType = slotType;
+      return slotType;
+    },
     // Prepare only: no stored slot or activation is modified. A server-side
     // version-checked rotation protocol is required before this can be used.
     async preparePasswordChange(uid, currentPassword, newPassword) {
@@ -176,6 +224,7 @@ export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadChannelD
           }
         }
         if (current !== generation) throw new Error("Recovery cancelled.");
+        recoverySlotType = "google";
         return true;
       } catch (error) {
         raw?.fill(0);
@@ -231,6 +280,7 @@ export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadChannelD
           }
         }
         if (current !== generation) throw new Error("Recovery cancelled.");
+        recoverySlotType = "password";
         return true;
       } catch (error) {
         raw?.fill(0);
@@ -321,7 +371,7 @@ export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadChannelD
       }
       if (!slots.password) throw new Error("Password recovery unavailable.");
       return unlockPasswordSlot(uid, password, slots.password);
-    }, Boolean(loadStagedPassword)),
+    }, Boolean(loadStagedPassword), "password"),
     unlockGoogle: (uid, wrappingKey) => unlock(uid, async (slots) => {
       if (slots.google) return unlockGoogleSlot(uid, wrappingKey, slots.google);
       if (!loadStagedGoogle) throw new Error("Google recovery unavailable.");
@@ -329,7 +379,7 @@ export function createRecoveryKeyring({ loadSlots, loadChannelWrap, loadChannelD
       if (!staged || staged.userId !== uid || !staged.updateTime ||
           staged.updateTime !== staged.activatedUpdateTime || !staged.slot) throw new Error("Google recovery unavailable.");
       return unlockGoogleSlot(uid, wrappingKey, staged.slot);
-    }, Boolean(loadStagedGoogle)),
+    }, Boolean(loadStagedGoogle), "google"),
     async getChannelKey(channelId, keyVersion) {
       if (!userKey || !identity) throw new Error("Keyring is locked.");
       const current = generation;

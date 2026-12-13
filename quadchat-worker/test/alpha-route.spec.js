@@ -201,6 +201,16 @@ describe("alpha key endpoint", () => {
           ? { consumeAlphaKeyAttempt: async () => true }
           : env.PRESENCE.get(env.PRESENCE.idFromName(name))
       } };
+      const limitedEnv = { ...alphaEnv, PRESENCE: {
+        idFromName: (name) => name,
+        get: () => ({ consumeAlphaKeyAttempt: async () => false })
+      } };
+      const limited = await worker.fetch(new Request("https://example.com/alpha/proof-nonce", {
+        method: "POST", headers: { Authorization: `Bearer ${sessionToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ slotType: "google", action: "create-channel", requestDigest: "0".repeat(64) })
+      }), limitedEnv, {});
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get("Retry-After")).toBe("60");
       const recipient = await deriveChannelRecipient(uid, userKey);
       const recipientDigest = await recipientRegistrationDigest(uid, recipient.publicKey);
       const recipientChallenge = await worker.fetch(new Request("https://example.com/alpha/proof-nonce", {

@@ -154,6 +154,8 @@ import {
 } from "./components/Modals.jsx";
 import ConfirmDialog from "./components/ConfirmDialog.jsx";
 import PasswordKeyBridgeDialog from "./components/PasswordKeyBridgeDialog.jsx";
+import { clearDeviceRecovery, restoreDeviceRecovery, saveDeviceRecovery } from "./crypto/device-recovery.js";
+import { createSingleFlight } from "./crypto/single-flight.js";
 import SlotReminderDialog from "./components/SlotReminderDialog.jsx";
 import { getSlotReminder } from "./crypto/slot-reminder.js";
 import PollModal from "./components/PollModal.jsx";
@@ -227,7 +229,10 @@ export default function App() {
   const authFlowRef = useRef(false);
   const syncAuthRef = useRef(() => {});
   const alphaKeyringRef = useRef(null);
+  const deliveryFlightRef = useRef(null);
+  if (!deliveryFlightRef.current) deliveryFlightRef.current = createSingleFlight();
   const restoredGoogleSessionRef = useRef(null);
+  const restoredDeviceSessionRef = useRef(null);
   const [alphaKeyringGeneration, setAlphaKeyringGeneration] = useState(0);
   const getAlphaChannelKey = useCallback((channel, version) => alphaKeyringRef.current.getChannelKey(channel, version), []);
   if (!alphaKeyringRef.current) {
@@ -236,7 +241,7 @@ export default function App() {
       loadStagedPassword: (uid) => loadStagedPasswordSlot(db, uid, alphaRestOptions()),
       loadStagedGoogle: (uid) => loadStagedGoogleSlot(db, uid, alphaRestOptions()),
       loadChannelWrap: (uid, channelId, version) => loadMemberChannelKey(db, uid, channelId, version),
-      loadChannelDelivery: async (uid, channelId, version) => {
+      loadChannelDelivery: (uid, channelId, version) => deliveryFlightRef.current(`${uid}/${channelId}/${version}`, async () => {
         const read = () => loadChannelDelivery(db, uid, channelId, version);
         const existing = await read();
         if (existing) return existing;
@@ -254,7 +259,7 @@ export default function App() {
           throw error;
         }
         return read();
-      }
+      })
     });
   }
   const [sessionUserId, setSessionUserId] = useState(readSessionUserId);
@@ -1115,6 +1120,7 @@ export default function App() {
         alphaKeyringRef.current.clear();
         clearGoogleSessionRecovery(window.sessionStorage);
         restoredGoogleSessionRef.current = null;
+        restoredDeviceSessionRef.current = null;
       }
       const run = ++generation;
       if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
@@ -1150,6 +1156,21 @@ export default function App() {
         try {
           const sessionId = (await firebaseUser.getIdTokenResult()).claims.sessionId;
           if (!active || run !== generation || authFlowRef.current || auth.currentUser !== firebaseUser) return;
+          if (restoredDeviceSessionRef.current !== sessionId) {
+            let slotType = null;
+            try {
+              slotType = await restoreDeviceRecovery(alphaKeyringRef.current, firebaseUser.uid, sessionId);
+            } catch {
+              // Device storage may be unavailable or its copy may be stale.
+            }
+            if (!active || run !== generation || authFlowRef.current || auth.currentUser !== firebaseUser) return;
+            if (slotType) {
+              await registerAlphaRecipient(firebaseUser, slotType);
+              restoredDeviceSessionRef.current = sessionId;
+              restoredGoogleSessionRef.current = sessionId;
+              setAlphaKeyringGeneration((value) => value + 1);
+            }
+          }
           if (restoredGoogleSessionRef.current !== sessionId) {
             key = readGoogleSessionRecovery(window.sessionStorage, firebaseUser.uid, sessionId);
             if (key) {
@@ -1159,6 +1180,8 @@ export default function App() {
                 return;
               }
               await registerAlphaRecipient(firebaseUser, "google");
+              if (!active || run !== generation || authFlowRef.current || auth.currentUser !== firebaseUser) return;
+              await rememberAlphaDevice(firebaseUser);
               if (!active || run !== generation || authFlowRef.current || auth.currentUser !== firebaseUser) return;
               restoredGoogleSessionRef.current = sessionId;
               setAlphaKeyringGeneration((value) => value + 1);
@@ -2420,6 +2443,18 @@ export default function App() {
     }
   }
 
+  async function rememberAlphaDevice(sessionUser) {
+    try {
+      const sessionId = (await sessionUser.getIdTokenResult()).claims.sessionId;
+      if (typeof sessionId !== "string" || auth.currentUser?.uid !== sessionUser.uid) return;
+      await saveDeviceRecovery(alphaKeyringRef.current, sessionUser.uid, sessionId);
+      if (auth.currentUser?.uid === sessionUser.uid) restoredDeviceSessionRef.current = sessionId;
+      else await clearDeviceRecovery(sessionUser.uid);
+    } catch {
+      // Remembering this device is optional; never interfere with key recovery.
+    }
+  }
+
   async function recoverAlphaPassword(sessionUser, passwordValue) {
     if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true") return "disabled";
     let passwordUnlockFailed = false;
@@ -2442,6 +2477,7 @@ export default function App() {
         setAlphaKeyringGeneration((value) => value + 1);
         await registerAlphaRecipient(sessionUser, "password");
       }
+      if (outcome === "unlocked" || outcome === "created") await rememberAlphaDevice(sessionUser);
       return outcome;
     } catch (error) {
       if (error?.code === "alpha-crypto-unsupported") {
@@ -2535,7 +2571,9 @@ export default function App() {
         issueNonce: async (body) => (await post("/alpha/proof-nonce", body)).nonce
       });
       await post("/alpha/activate-google", { ...proof, credential: bridge.credential });
+      await alphaKeyringRef.current.unlockGoogle(bridge.uid, wrappingKey);
       await registerAlphaRecipient(sessionUser, "google");
+      await rememberAlphaDevice(sessionUser);
       setAlphaKeyringGeneration((value) => value + 1);
       saveGoogleSessionRecovery(window.sessionStorage, bridge.uid, sessionId, wrappingKey);
       restoredGoogleSessionRef.current = sessionId;
@@ -2568,6 +2606,7 @@ export default function App() {
       if (sessionUser.uid !== bridge.uid) throw new Error("Use the Google account linked to this QuadChat account.");
       await recoverAlphaGoogleKeyring(sessionUser, freshCredential);
       await attachAlphaPasswordSlot(bridge.password, sessionUser);
+      await rememberAlphaDevice(sessionUser);
       passwordKeyBridgeRef.current = null;
       setPasswordKeyBridge(null);
       setPassword("");
@@ -2659,6 +2698,7 @@ export default function App() {
     if (!await alphaKeyringRef.current.unlockPassword(user.uid, passwordValue)) throw new Error("Password recovery unavailable.");
     setAlphaKeyringGeneration((value) => value + 1);
     await registerAlphaRecipient(user, "password");
+    await rememberAlphaDevice(user);
   }
 
   async function recoverAlphaGoogleKeyring(sessionUser, freshCredential) {
@@ -2706,6 +2746,7 @@ export default function App() {
       }
       setAlphaKeyringGeneration((value) => value + 1);
       await registerAlphaRecipient(sessionUser, "google");
+      await rememberAlphaDevice(sessionUser);
       const sessionId = (await sessionUser.getIdTokenResult()).claims.sessionId;
       saveGoogleSessionRecovery(window.sessionStorage, sessionUser.uid, sessionId, wrappingKey);
       restoredGoogleSessionRef.current = sessionId;
@@ -3117,6 +3158,7 @@ export default function App() {
   async function signOut() {
     try {
       await signOutCurrentSession(user, () => signOutOfFirebase(auth));
+      await clearDeviceRecovery(user?.uid).catch(() => {});
       alphaKeyringRef.current.clear();
       clearGoogleSessionRecovery(window.sessionStorage);
       restoredGoogleSessionRef.current = null;
@@ -3130,6 +3172,7 @@ export default function App() {
   }
 
   const handleSessionSignOut = useCallback(async () => {
+    await clearDeviceRecovery(auth.currentUser?.uid).catch(() => {});
     alphaKeyringRef.current.clear();
     clearGoogleSessionRecovery(window.sessionStorage);
     restoredGoogleSessionRef.current = null;
@@ -4152,14 +4195,17 @@ export default function App() {
       const currentUser = auth.currentUser;
       if (!currentUser || currentUser.uid !== uid) throw new Error("Encrypted channel key unavailable.");
       const sessionId = (await currentUser.getIdTokenResult()).claims.sessionId;
-      const slotType = await loadStagedPasswordSlot(db, uid, alphaRestOptions()) ? "password" : "google";
+      const slotType = alphaKeyringRef.current.getSlotType(uid);
       const post = async (path, body) => {
         if (auth.currentUser?.uid !== uid) throw new Error("Encrypted channel key unavailable.");
         const response = await fetch(richPresenceApiUrl(path), {
           method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await currentUser.getIdToken()}` },
           body: JSON.stringify(body), signal: AbortSignal.timeout(10000)
         });
-        if (!response.ok) throw new Error("Encrypted channel key unavailable.");
+        if (!response.ok) throw Object.assign(new Error("Encrypted channel key unavailable."), {
+          status: response.status,
+          phase: path === "/alpha/proof-nonce" ? "proof" : "channel-creation"
+        });
         return response.json();
       };
       try {
@@ -4873,16 +4919,19 @@ export default function App() {
           getChannelKey: (channel, version) => alphaKeyringRef.current.getChannelKey(channel, version),
           writeEncrypted: (payload) => setDoc(ref, { ...payload, createdAt: serverTimestamp() })
         });
-      } catch {
+      } catch (error) {
         setMessages((prev) => prev.filter((item) => item.id !== ref.id));
         setMessage((current) => current || input);
         if (queuedReply) setReplyTo((current) => current || queuedReply);
+        if (error?.phase) console.warn("[encrypted-channel]", error.phase, Number.isInteger(error.status) ? error.status : "failed");
         setError(actionCompleted && isAlphaCommand(input)
           ? "The command completed, but its encrypted announcement could not be sent. Check the result before retrying."
           : isAlphaCommand(input)
           ? "The command could not be completed. Some changes may have applied; check the result before retrying."
+          : error?.status === 429
+          ? "Too many encryption requests. Wait a minute, then try again. Your message was not sent as plaintext."
           : import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY === "true"
-          ? "Encrypted message could not be sent. Set up or unlock encrypted keys in Settings → Security, then try again. A group channel may need an admin to initialize it. Your message was not sent as plaintext."
+          ? "Encrypted message could not be sent. Sign in again to unlock your keys, then try again. A group channel may need an admin to initialize it. Your message was not sent as plaintext."
           : "Encrypted messaging is not fully configured. Your message was not sent as plaintext.");
       } finally {
         setIsSending(false);
