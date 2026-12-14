@@ -2432,8 +2432,7 @@ button.message-document-preview {
 }
 
 .message-file-link:focus-visible,
-.message-audio-toggle:focus-visible,
-.message-audio-progress:focus-visible {
+.message-audio-toggle:focus-visible {
   outline: 2px solid var(--accent-primary);
   outline-offset: 2px;
 }
@@ -3163,7 +3162,7 @@ button.message-document-preview {
   align-items: center;
   box-sizing: border-box;
   display: flex;
-  gap: 8px;
+  gap: 6px;
   max-width: 100%;
   min-width: 0;
   padding: 2px 0;
@@ -3183,9 +3182,10 @@ button.message-document-preview {
   display: inline-flex;
   flex: 0 0 auto;
   justify-content: center;
-  min-height: 40px;
+  height: 32px;
+  min-height: 32px;
   padding: 0;
-  width: 40px;
+  width: 32px;
 }
 
 .message-audio-toggle:hover:not(:disabled) {
@@ -3206,38 +3206,52 @@ button.message-document-preview {
 .message-audio-progress {
   appearance: none;
   background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   cursor: pointer;
   flex: 1 1 auto;
-  height: 32px;
+  height: 28px;
   margin: 0;
   min-width: 24px;
+  outline: none;
   padding: 0;
 }
 
+.message-audio-progress:focus {
+  border: 0;
+  box-shadow: none;
+}
+
+.message-audio-progress:focus-visible {
+  outline: 1px solid var(--text-secondary);
+  outline-offset: 1px;
+}
+
 .message-audio-progress::-webkit-slider-runnable-track {
-  background: linear-gradient(to right, var(--accent-primary) var(--audio-progress), var(--border-input) var(--audio-progress));
+  background: linear-gradient(to right, var(--text-secondary) var(--audio-progress), var(--border-input) var(--audio-progress));
   border-radius: 999px;
-  height: 4px;
+  height: 3px;
 }
 
 .message-audio-progress::-moz-range-track {
-  background: linear-gradient(to right, var(--accent-primary) var(--audio-progress), var(--border-input) var(--audio-progress));
+  background: linear-gradient(to right, var(--text-secondary) var(--audio-progress), var(--border-input) var(--audio-progress));
   border-radius: 999px;
-  height: 4px;
+  height: 3px;
 }
 
 .message-audio-progress::-webkit-slider-thumb {
   appearance: none;
-  background: var(--accent-primary);
+  background: var(--text-secondary);
   border: 0;
   border-radius: 50%;
   height: 10px;
-  margin-top: -3px;
+  margin-top: -3.5px;
   width: 10px;
 }
 
 .message-audio-progress::-moz-range-thumb {
-  background: var(--accent-primary);
+  background: var(--text-secondary);
   border: 0;
   border-radius: 50%;
   height: 10px;
