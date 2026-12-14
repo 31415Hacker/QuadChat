@@ -3156,19 +3156,17 @@ button.message-document-preview {
 
 .message-audio-wrap {
   max-width: 100%;
-  width: 320px;
+  width: 300px;
 }
 
 .message-audio {
   align-items: center;
-  background: var(--bg-hover);
-  border-radius: 999px;
   box-sizing: border-box;
   display: flex;
   gap: 8px;
   max-width: 100%;
   min-width: 0;
-  padding: 4px 12px 4px 4px;
+  padding: 2px 0;
   width: 100%;
 }
 
@@ -3178,8 +3176,9 @@ button.message-document-preview {
 
 .message-audio-toggle {
   align-items: center;
-  background: none;
+  background: var(--bg-hover);
   border: 0;
+  border-radius: 50%;
   color: var(--text-primary);
   display: inline-flex;
   flex: 0 0 auto;
@@ -3189,18 +3188,65 @@ button.message-document-preview {
   width: 40px;
 }
 
+.message-audio-toggle:hover:not(:disabled) {
+  background: var(--bg-hover-alt);
+  color: var(--text-primary);
+  transform: none;
+}
+
 .message-audio-time {
   color: var(--text-secondary);
   flex: 0 0 auto;
-  font-family: ui-monospace, monospace;
-  font-size: 0.7rem;
+  font-family: inherit;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
 .message-audio-progress {
-  accent-color: var(--accent-primary);
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
   flex: 1 1 auto;
+  height: 32px;
+  margin: 0;
   min-width: 24px;
+  padding: 0;
+}
+
+.message-audio-progress::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, var(--accent-primary) var(--audio-progress), var(--border-input) var(--audio-progress));
+  border-radius: 999px;
+  height: 4px;
+}
+
+.message-audio-progress::-moz-range-track {
+  background: linear-gradient(to right, var(--accent-primary) var(--audio-progress), var(--border-input) var(--audio-progress));
+  border-radius: 999px;
+  height: 4px;
+}
+
+.message-audio-progress::-webkit-slider-thumb {
+  appearance: none;
+  background: var(--accent-primary);
+  border: 0;
+  border-radius: 50%;
+  height: 10px;
+  margin-top: -3px;
+  width: 10px;
+}
+
+.message-audio-progress::-moz-range-thumb {
+  background: var(--accent-primary);
+  border: 0;
+  border-radius: 50%;
+  height: 10px;
+  width: 10px;
+}
+
+.message-audio-progress:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .file-preview-audio-wrap {

@@ -79,7 +79,7 @@ async function downloadEncryptedAttachments(attachments, { channelId, getChannel
   }
 }
 
-function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGeneration, voice, onPreviewFile, autoLoadMedia, mediaQuality, mediaLimits }) {
+function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGeneration, voice, duration, onPreviewFile, autoLoadMedia, mediaQuality, mediaLimits }) {
   const [url, setUrl] = useState("");
   const [mediaType, setMediaType] = useState("");
   const [busy, setBusy] = useState(false);
@@ -177,7 +177,7 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
     }
   }
 
-  if (url && (voice || type.startsWith("audio/"))) return <AudioPlayer src={url} type={type} />;
+  if (url && (voice || type.startsWith("audio/"))) return <AudioPlayer src={url} type={type} duration={duration} />;
   if (url && kind === "image") return <button className="message-image-link message-preview-button" type="button"
     onClick={() => onPreviewFile?.({ url, name: attachment?.name, type })}>
     <img src={url} alt={attachment?.name} />
@@ -251,7 +251,7 @@ function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, p
       <span className="reply-card-preview"><span>{reply.text || "Message unavailable"}</span></span>
     </div> : null}
     {text?.attachments?.map((attachment, index) => <EncryptedAttachment key={index} attachment={attachment}
-      channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration} voice={text.voice}
+      channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration} voice={text.voice} duration={text.duration}
       onPreviewFile={onPreviewFile} autoLoadMedia={autoLoadMedia} mediaQuality={mediaQuality} mediaLimits={mediaLimits} />)}
     {text === null && !item.pending ? <div className="message-text"><p>Encrypted message unavailable.</p></div>
       : text === null && pendingPlaintext ? <div className="message-text"><p>
@@ -689,6 +689,7 @@ const MessageItem = memo(function MessageItem({
           <AudioPlayer
             src={safeUrl(item.text)}
             type={item.fileType}
+            duration={item.duration}
           />
         ) : getFileKind({ name: item.fileName, type: item.fileType }) !== "file" ? (
           <button
