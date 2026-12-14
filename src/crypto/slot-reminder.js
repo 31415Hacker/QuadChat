@@ -8,3 +8,8 @@ export function getSlotReminder({ providers, password, google }) {
   if (!google) return "google";
   return null;
 }
+
+// null means the reminder has not yet been shown in this tab.
+export function isSlotReminderDue(refreshCount) {
+  return refreshCount === null || !/^\d+$/.test(refreshCount) || Number(refreshCount) >= 1;
+}

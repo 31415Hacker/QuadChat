@@ -1,13 +1,16 @@
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { expect, it, vi } from "vitest";
 import worker from "../src/index.js";
 import { createRecoveryKeyring } from "../../src/crypto/recovery.js";
 import { writeAlphaTextMessage, readAlphaTextMessage } from "../../src/crypto/alpha-message.js";
+import { resetAlphaKeys } from "../../server/security/alpha-reset.js";
+import { createAlphaResetAdapter } from "../../scripts/alpha-reset-adapter.js";
 
 it("enrolls and recovers a staged Google key with the Worker and Firestore emulator", async () => {
   const nativeFetch = globalThis.fetch.bind(globalThis);
   const uid = `google_${crypto.randomUUID().replaceAll("-", "")}`;
-  const sessionId = crypto.randomUUID(), now = Math.floor(Date.now() / 1000);
+  let sessionId = crypto.randomUUID();
+  const now = Math.floor(Date.now() / 1000);
   const b64 = (value) => btoa(String.fromCharCode(...new Uint8Array(value)));
   const b64url = (value) => b64(value).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const encode = (value) => b64url(new TextEncoder().encode(JSON.stringify(value)));
@@ -19,9 +22,9 @@ it("enrolls and recovers a staged Google key with the Worker and Firestore emula
       iss: "https://securetoken.google.com/quadchat-cf697", iat: now, exp: now + 3600, auth_time: now, ...extra })}`;
     return `${input}.${b64url(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(input)))}`;
   };
-  const sessionToken = await signed({ sessionId });
+  let sessionToken = await signed({ sessionId });
   const freshCredential = await signed({ firebase: { sign_in_provider: "google.com" } });
-  const emulatorToken = `${encode({ alg: "none", typ: "JWT" })}.${encode({ sub: uid, user_id: uid,
+  let emulatorToken = `${encode({ alg: "none", typ: "JWT" })}.${encode({ sub: uid, user_id: uid,
     iss: "https://securetoken.google.com/quadchat-test", aud: "quadchat-test", iat: now, exp: now + 3600,
     sessionId, firebase: { sign_in_provider: "custom" } })}.`;
   const encodedKey = b64(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
@@ -52,6 +55,7 @@ it("enrolls and recovers a staged Google key with the Worker and Firestore emula
       }
       return nativeFetch(target.replace("https://firestore.googleapis.com/v1", "http://127.0.0.1:18080/v1"), options);
     }
+    if (target.startsWith("http://127.0.0.1:18080/") || target.startsWith("http://127.0.0.1:19000/")) return nativeFetch(url, options);
     throw new Error("Unexpected upstream.");
   });
   let wrappingKey, salt;
@@ -98,7 +102,7 @@ it("enrolls and recovers a staged Google key with the Worker and Firestore emula
     const keyResult = await keyResponse.json();
     wrappingKey = Uint8Array.from(atob(keyResult.wrappingKey), (c) => c.charCodeAt(0));
     salt = Uint8Array.from(atob(keyResult.salt), (c) => c.charCodeAt(0));
-    await ring.bootstrapGoogle(uid, wrappingKey, salt, {
+    const googleAdapters = {
       sessionId, readStage,
       writeStage: async (_uid, slot) => {
         const proofFields = Object.fromEntries(Object.entries(slot.proofPublicKey).map(([key, value]) => [key, str(value)]));
@@ -118,7 +122,8 @@ it("enrolls and recovers a staged Google key with the Worker and Firestore emula
         const response = await post("/alpha/activate-google", { ...proof, credential: freshCredential });
         expect(response.status).toBe(200);
       }
-    });
+    };
+    await ring.bootstrapGoogle(uid, wrappingKey, salt, googleAdapters);
     ring.clear();
     expect(await ring.unlockGoogle(uid, wrappingKey)).toBe(true);
     const registration = await ring.prepareRecipientRegistration(uid, {
@@ -151,9 +156,16 @@ it("enrolls and recovers a staged Google key with the Worker and Firestore emula
         const stage = await readStage(), activation = await read("crypto-google-activations");
         return stage && activation && { ...stage, userId: uid, activatedUpdateTime: activation.fields.stagedUpdateTime.timestampValue };
       },
-      loadChannelDelivery: async () => ({ userId: d.userId.stringValue, channelId: d.channelId.stringValue,
-        keyVersion: Number(d.keyVersion.integerValue), ephemeral: d.ephemeral.stringValue,
-        iv: d.iv.stringValue, ciphertext: d.ciphertext.stringValue }) });
+      loadChannelDelivery: async () => {
+        const response = await nativeFetch(`${base}/crypto-deliveries/${uid}/channels/${channel}__1`, {
+          headers: { Authorization: `Bearer ${emulatorToken}` }
+        });
+        expect(response.ok).toBe(true);
+        const fields = (await response.json()).fields;
+        return { userId: fields.userId.stringValue, channelId: fields.channelId.stringValue,
+          keyVersion: Number(fields.keyVersion.integerValue), ephemeral: fields.ephemeral.stringValue,
+          iv: fields.iv.stringValue, ciphertext: fields.ciphertext.stringValue };
+      } });
     expect(await ringWithDelivery.unlockGoogle(uid, wrappingKey)).toBe(true);
     let record;
     await writeAlphaTextMessage({ channelId: channel, messageId: "fixture", userId: uid, text: "google fixture" }, {
@@ -164,6 +176,64 @@ it("enrolls and recovers a staged Google key with the Worker and Firestore emula
     expect(JSON.stringify(record).includes("google fixture")).toBe(false);
     expect(await readAlphaTextMessage({ channelId: channel, messageId: "fixture", userId: uid, encrypted: record.encrypted },
       { getChannelKey: (id, version) => ringWithDelivery.getChannelKey(id, version) })).toBe("google fixture");
+    expect((await write(`messages/${channel}/messages/fixture`, { userId: str(uid), encrypted: { mapValue: { fields: {
+      v: { integerValue: String(record.encrypted.v) }, keyVersion: { integerValue: "1" },
+      iv: str(record.encrypted.iv), ciphertext: str(record.encrypted.ciphertext)
+    } } } })).ok).toBe(true);
+    expect((await write("settings/app", { signupEnabled: { booleanValue: true } })).ok).toBe(true);
+    const oldToken = sessionToken, oldSessionId = sessionId;
+    await resetAlphaKeys(createAlphaResetAdapter({
+      projectId: "quadchat-test", firestoreBase: "http://127.0.0.1:18080",
+      rtdbBase: "http://127.0.0.1:19000", getToken: async () => "owner", operationId: "google-fixture-reset"
+    }), { execute: true });
+    expect((await nativeFetch(`${base}/crypto-channel-keys/${channel}/versions/1`,
+      { headers: { Authorization: "Bearer owner" } })).status).toBe(200);
+    expect((await nativeFetch(`${base}/users/${uid}/loginSessions/${oldSessionId}`,
+      { headers: { Authorization: "Bearer owner" } })).status).toBe(404);
+    expect((await worker.fetch(new Request("https://fixture.test/alpha/deliver-channel", {
+      method: "POST", headers: { Authorization: `Bearer ${oldToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ channelId: channel, keyVersion: 1 })
+    }), workerEnv, {})).status).toBe(403);
+    // Simulate the one-minute rate-limit window passing between the test's
+    // deliberately intensive setup and the member's subsequent sign-in.
+    const rate = env.PRESENCE.get(env.PRESENCE.idFromName(`alpha-key-rate:${uid}`));
+    await runInDurableObject(rate, async (_instance, state) => {
+      await state.storage.put("alpha-key-attempts", []);
+    });
+    sessionId = crypto.randomUUID();
+    sessionToken = await signed({ sessionId });
+    emulatorToken = `${encode({ alg: "none", typ: "JWT" })}.${encode({ sub: uid, user_id: uid,
+      iss: "https://securetoken.google.com/quadchat-test", aud: "quadchat-test", iat: now, exp: now + 3600,
+      sessionId, firebase: { sign_in_provider: "custom" } })}.`;
+    expect((await write(`users/${uid}/loginSessions/${sessionId}`, {
+      uid: str(uid), sessionId: str(sessionId), status: str("active"), revoked: { booleanValue: false }
+    })).ok).toBe(true);
+    const newKeyResponse = await post("/alpha/google-slot-key", { userId: uid, credential: freshCredential });
+    expect(newKeyResponse.status).toBe(200);
+    const newKeyResult = await newKeyResponse.json();
+    wrappingKey.fill(0);
+    salt.fill(0);
+    wrappingKey = Uint8Array.from(atob(newKeyResult.wrappingKey), (c) => c.charCodeAt(0));
+    salt = Uint8Array.from(atob(newKeyResult.salt), (c) => c.charCodeAt(0));
+    ring.clear();
+    await ring.bootstrapGoogle(uid, wrappingKey, salt, { ...googleAdapters, sessionId });
+    const newRegistration = await ring.prepareRecipientRegistration(uid, {
+      sessionId, slotType: "google", issueNonce: googleAdapters.issueNonce
+    });
+    expect(newRegistration.publicKey.x).not.toBe(registration.publicKey.x);
+    expect((await post("/alpha/register-recipient", newRegistration)).status).toBe(200);
+    expect((await post("/alpha/deliver-channel", { channelId: channel, keyVersion: 1 })).status).toBe(200);
+    ringWithDelivery.clear();
+    expect(await ringWithDelivery.unlockGoogle(uid, wrappingKey)).toBe(true);
+    const storedMessage = await nativeFetch(`${base}/messages/${channel}/messages/fixture`, {
+      headers: { Authorization: `Bearer ${emulatorToken}` }
+    });
+    expect(storedMessage.ok).toBe(true);
+    const saved = (await storedMessage.json()).fields.encrypted.mapValue.fields;
+    expect(await readAlphaTextMessage({ channelId: channel, messageId: "fixture", userId: uid, encrypted: {
+      v: Number(saved.v.integerValue), keyVersion: Number(saved.keyVersion.integerValue),
+      iv: saved.iv.stringValue, ciphertext: saved.ciphertext.stringValue
+    } }, { getChannelKey: (id, version) => ringWithDelivery.getChannelKey(id, version) })).toBe("google fixture");
     ringWithDelivery.clear();
     master.fill(0);
     ring.clear();

@@ -1,6 +1,6 @@
 {
   "name": "quadchat",
-  "version": "3.0.0-rc.13",
+  "version": "3.0.0-rc.14",
   "private": true,
   "type": "module",
   "engines": {
@@ -27,6 +27,7 @@
     "express": "^4.19.2",
     "firebase": "^11.10.0",
     "firebase-admin": "^13.5.0",
+    "firebase-scrypt": "^2.2.0",
     "googleapis": "^140.0.1",
     "livekit-client": "^2.20.0",
     "livekit-server-sdk": "^2.15.5",

@@ -157,7 +157,7 @@ import PasswordKeyBridgeDialog from "./components/PasswordKeyBridgeDialog.jsx";
 import { clearDeviceRecovery, restoreDeviceRecovery, saveDeviceRecovery } from "./crypto/device-recovery.js";
 import { createSingleFlight } from "./crypto/single-flight.js";
 import SlotReminderDialog from "./components/SlotReminderDialog.jsx";
-import { getSlotReminder } from "./crypto/slot-reminder.js";
+import { getSlotReminder, isSlotReminderDue } from "./crypto/slot-reminder.js";
 import PollModal from "./components/PollModal.jsx";
 import {
   ScreenShareRequestBanner,
@@ -277,20 +277,36 @@ export default function App() {
   const [passwordKeyBridgeMessage, setPasswordKeyBridgeMessage] = useState("");
   const passwordKeyBridgeRef = useRef(null);
   const [slotReminder, setSlotReminder] = useState(null);
-  const reminderSeenRef = useRef(new Set());
+  const reminderDueRef = useRef(new Map());
+  const reminderUserRef = useRef(null);
   useEffect(() => {
     if (!user) {
+      if (reminderUserRef.current) {
+        const previousUid = reminderUserRef.current;
+        reminderDueRef.current.delete(previousUid);
+        try { sessionStorage.removeItem(`quadchat-slot-reminder-count-v2:${previousUid}`); } catch { /* Storage is optional. */ }
+        reminderUserRef.current = null;
+      }
       setSlotReminder(null);
       return undefined;
     }
+    reminderUserRef.current = user.uid;
     if (import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY !== "true" || passwordKeyBridge) return undefined;
     let cancelled = false;
-    const key = `quadchat-slot-reminder-v1:${user.uid}`;
+    const key = `quadchat-slot-reminder-count-v2:${user.uid}`;
     try {
-      if (reminderSeenRef.current.has(user.uid) || sessionStorage.getItem(key)) return undefined;
-    } catch {
-      if (reminderSeenRef.current.has(user.uid)) return undefined;
+      if (localStorage.getItem(`quadchat-slot-reminder-disabled-v1:${user.uid}`) === "true") return undefined;
+    } catch { /* Continue with the in-memory fallback. */ }
+    if (!reminderDueRef.current.has(user.uid)) {
+      let count = null;
+      try { count = sessionStorage.getItem(key); } catch { /* Storage is optional. */ }
+      const due = isSlotReminderDue(count);
+      reminderDueRef.current.set(user.uid, due);
+      if (!due) {
+        try { sessionStorage.setItem(key, String(Number(count) + 1)); } catch { /* Storage is optional. */ }
+      }
     }
+    if (!reminderDueRef.current.get(user.uid)) return undefined;
     void (async () => {
       try {
         const [slots, passwordSlot, googleSlot] = await Promise.all([
@@ -306,8 +322,8 @@ export default function App() {
           google: Boolean(slots?.google) || activated(googleSlot)
         });
         if (!method) return;
-        reminderSeenRef.current.add(user.uid);
-        try { sessionStorage.setItem(key, "1"); } catch { /* Keep the in-memory fallback. */ }
+        reminderDueRef.current.set(user.uid, false);
+        try { sessionStorage.setItem(key, "0"); } catch { /* Keep the in-memory fallback. */ }
         setSlotReminder(method);
       } catch {
         // An unavailable read does not establish that a slot is missing.
@@ -315,6 +331,12 @@ export default function App() {
     })();
     return () => { cancelled = true; };
   }, [user, passwordKeyBridge, alphaKeyringGeneration]);
+  function dismissSlotReminder(doNotRemind = false) {
+    if (doNotRemind && user) {
+      try { localStorage.setItem(`quadchat-slot-reminder-disabled-v1:${user.uid}`, "true"); } catch { /* Storage is optional. */ }
+    }
+    setSlotReminder(null);
+  }
   const [message, setMessage] = useState("");
   const [pendingFiles, setPendingFiles] = useState([]);
   const [messages, setMessages] = useState([]);
@@ -2992,11 +3014,14 @@ export default function App() {
   async function handleGoogleGateRequest() {
     if (!googleGateEmail) return;
     setError("");
+    authFlowRef.current = true;
     try {
+      const credential = await signInWithPopup(auth, googleProvider);
+      if (credential.user.uid !== googleGateUid) throw new Error("Use the same Google account that requested access.");
       const turnstileToken = await window.turnstile?.getResponse();
       const response = await fetch("/api/signup-request", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await credential.user.getIdToken()}` },
         body: JSON.stringify({ email: googleGateEmail, displayName: googleGateName || googleGateEmail.split("@")[0], provider: "google", uid: googleGateUid, turnstileToken, website: signupHoneypot, headless: Boolean(navigator.webdriver || /HeadlessChrome/i.test(navigator.userAgent)) })
       });
       const result = await response.json();
@@ -5365,7 +5390,7 @@ export default function App() {
     return <>
       {isCurrentUserDeveloper ? <DeveloperDashboard /> : <DashboardRestricted />}
       {slotReminder && !passwordKeyBridge ? <SlotReminderDialog method={slotReminder}
-        onDismiss={() => setSlotReminder(null)} onSignOut={() => { setSlotReminder(null); void signOut(); }} /> : null}
+        onDismiss={dismissSlotReminder} onSignOut={(disabled) => { dismissSlotReminder(disabled); void signOut(); }} /> : null}
     </>;
   }
 
@@ -5924,8 +5949,8 @@ export default function App() {
         />
       ) : null}
       {user && slotReminder && !passwordKeyBridge ? (
-        <SlotReminderDialog method={slotReminder} onDismiss={() => setSlotReminder(null)}
-          onSignOut={() => { setSlotReminder(null); void signOut(); }} />
+        <SlotReminderDialog method={slotReminder} onDismiss={dismissSlotReminder}
+          onSignOut={(disabled) => { dismissSlotReminder(disabled); void signOut(); }} />
       ) : null}
       <GamingPostModal
         showGamingPost={showGamingPost}

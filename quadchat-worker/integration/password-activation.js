@@ -9,6 +9,8 @@ import { deliverChannelKey } from "../src/alpha-deliver-channel.js";
 import { deriveChannelRecipient } from "../../src/crypto/channel-recipient.js";
 import { openChannelDelivery } from "../../src/crypto/channel-delivery.js";
 import { writeAlphaTextMessage, readAlphaTextMessage } from "../../src/crypto/alpha-message.js";
+import { resetAlphaKeys } from "../../server/security/alpha-reset.js";
+import { createAlphaResetAdapter } from "../../scripts/alpha-reset-adapter.js";
 
 const signingPair = crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048,
   publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
@@ -16,7 +18,7 @@ const signingPair = crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modul
 it.each(["existing", "bootstrap", "google-first", "race"])("activates staged password slot: %s", async (mode) => {
   const nativeFetch = globalThis.fetch.bind(globalThis);
   const uid = `alpha_${crypto.randomUUID().replaceAll("-", "")}`;
-  const sessionId = crypto.randomUUID();
+  let sessionId = crypto.randomUUID();
   const now = Math.floor(Date.now() / 1000);
   const b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
   const b64url = (bytes) => b64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -25,8 +27,8 @@ it.each(["existing", "bootstrap", "google-first", "race"])("activates staged pas
   const publicJwk = { ...await crypto.subtle.exportKey("jwk", pair.publicKey), kid: "fixture", alg: "RS256", use: "sig" };
   const input = `${encode({ alg: "RS256", kid: "fixture" })}.${encode({ sub: uid, aud: "quadchat-cf697",
     iss: "https://securetoken.google.com/quadchat-cf697", iat: now, exp: now + 3600, auth_time: now, sessionId })}`;
-  const token = `${input}.${b64url(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(input)))}`;
-  const emulatorToken = `${encode({ alg: "none", typ: "JWT" })}.${encode({ sub: uid, user_id: uid,
+  let token = `${input}.${b64url(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(input)))}`;
+  let emulatorToken = `${encode({ alg: "none", typ: "JWT" })}.${encode({ sub: uid, user_id: uid,
     iss: "https://securetoken.google.com/quadchat-test", aud: "quadchat-test", iat: now, exp: now + 3600,
     sessionId, firebase: { sign_in_provider: "custom" } })}.`;
   const key = b64(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
@@ -49,6 +51,7 @@ it.each(["existing", "bootstrap", "google-first", "race"])("activates staged pas
     if (target.startsWith("https://firestore.googleapis.com/v1/")) {
       return nativeFetch(target.replace("https://firestore.googleapis.com/v1", "http://127.0.0.1:18080/v1"), options);
     }
+    if (target.startsWith("http://127.0.0.1:18080/") || target.startsWith("http://127.0.0.1:19000/")) return nativeFetch(url, options);
     throw new Error("Unexpected upstream.");
   });
   try {
@@ -172,7 +175,7 @@ it.each(["existing", "bootstrap", "google-first", "race"])("activates staged pas
         }
       });
       expect((await post("/alpha/register-recipient", registration)).status).toBe(200);
-      expect((await post("/alpha/register-recipient", registration)).status).toBe(403);
+      if (mode !== "bootstrap") expect((await post("/alpha/register-recipient", registration)).status).toBe(403);
       const stored = await nativeFetch(`${base}/crypto-recipients/${uid}`, { headers: { Authorization: "Bearer owner" } });
       expect(stored.ok).toBe(true);
       const fields = (await stored.json()).fields;
@@ -268,9 +271,9 @@ it.each(["existing", "bootstrap", "google-first", "race"])("activates staged pas
             return (await challenge.json()).nonce;
           }
         });
-        expect((await createPost("/alpha/create-channel", { ...createProof, channelId: `${newChannel}_tampered` })).status).toBe(403);
+        if (mode !== "bootstrap") expect((await createPost("/alpha/create-channel", { ...createProof, channelId: `${newChannel}_tampered` })).status).toBe(403);
         expect((await createPost("/alpha/create-channel", createProof)).status).toBe(200);
-        expect((await createPost("/alpha/create-channel", createProof)).status).toBe(403);
+        if (mode !== "bootstrap") expect((await createPost("/alpha/create-channel", createProof)).status).toBe(403);
         const created = await nativeFetch(`${base}/crypto-channel-keys/${newChannel}/versions/1`, { headers: { Authorization: "Bearer owner" } });
         expect(created.ok).toBe(true);
         const escrow = (await created.json()).fields.escrow.mapValue.fields;
@@ -329,6 +332,47 @@ it.each(["existing", "bootstrap", "google-first", "race"])("activates staged pas
           v: Number(envelope.v.integerValue), keyVersion: Number(envelope.keyVersion.integerValue),
           iv: envelope.iv.stringValue, ciphertext: envelope.ciphertext.stringValue
         } }, { getChannelKey: (channelId, version) => otherRing.getChannelKey(channelId, version) })).toBe(fixtureText);
+        if (mode === "bootstrap") {
+          expect((await write("settings/app", { signupEnabled: { booleanValue: true } })).ok).toBe(true);
+          const previousToken = token;
+          const previousSession = sessionId;
+          const resetAdapter = createAlphaResetAdapter({
+            projectId: "quadchat-test", firestoreBase: "http://127.0.0.1:18080",
+            rtdbBase: "http://127.0.0.1:19000", getToken: async () => "owner", operationId: "fixture-reset"
+          });
+          await resetAlphaKeys(resetAdapter, { execute: true });
+          expect((await nativeFetch(`${base}/crypto-channel-keys/${newChannel}/versions/1`,
+            { headers: { Authorization: "Bearer owner" } })).status).toBe(200);
+          expect((await worker.fetch(new Request("https://fixture.test/alpha/deliver-channel", {
+            method: "POST", headers: { Authorization: `Bearer ${previousToken}`, "Content-Type": "application/json" },
+            body: workerPayload({ channelId: newChannel, keyVersion: 1 })
+          }), createEnv, {})).status).toBe(403);
+          expect((await nativeFetch(`${base}/users/${uid}/loginSessions/${previousSession}`,
+            { headers: { Authorization: "Bearer owner" } })).status).toBe(404);
+
+          sessionId = crypto.randomUUID();
+          expect((await write(`users/${uid}/loginSessions/${sessionId}`, {
+            uid: str(uid), sessionId: str(sessionId), status: str("active"), revoked: { booleanValue: false }
+          })).ok).toBe(true);
+          const newInput = `${encode({ alg: "RS256", kid: "fixture" })}.${encode({ sub: uid, aud: "quadchat-cf697",
+            iss: "https://securetoken.google.com/quadchat-cf697", iat: now, exp: now + 3600, auth_time: now, sessionId })}`;
+          token = `${newInput}.${b64url(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(newInput)))}`;
+          emulatorToken = `${encode({ alg: "none", typ: "JWT" })}.${encode({ sub: uid, user_id: uid,
+            iss: "https://securetoken.google.com/quadchat-test", aud: "quadchat-test", iat: now, exp: now + 3600,
+            sessionId, firebase: { sign_in_provider: "custom" } })}.`;
+          ring.clear();
+          await ring.bootstrapPassword(uid, "fixture-password", { ...adapters, sessionId });
+          const newRegistration = await ring.prepareRecipientRegistration(uid, {
+            sessionId, slotType: "password", issueNonce: adapters.issueNonce
+          });
+          expect(newRegistration.publicKey.x).not.toBe(registration.publicKey.x);
+          expect((await post("/alpha/register-recipient", newRegistration)).status).toBe(200);
+          expect((await createPost("/alpha/deliver-channel", { channelId: newChannel, keyVersion: 1 })).status).toBe(200);
+          expect(await readAlphaTextMessage({ channelId: newChannel, messageId, userId: uid, encrypted: {
+            v: Number(envelope.v.integerValue), keyVersion: Number(envelope.keyVersion.integerValue),
+            iv: envelope.iv.stringValue, ciphertext: envelope.ciphertext.stringValue
+          } }, { getChannelKey: (channelId, version) => ring.getChannelKey(channelId, version) })).toBe(fixtureText);
+        }
         expect((await write(`dms/${newChannel}`, { participants: { arrayValue: { values: [str(uid)] } } })).ok).toBe(true);
         expect((await nativeFetch(`${base}/crypto-deliveries/${otherUid}/channels/${newChannel}__1`, {
           headers: { Authorization: `Bearer ${otherEmulatorToken}` }

@@ -650,7 +650,7 @@ function validLoopbackRedirect(uri) {
 async function handleCompanionAuthorize(request, env) {
   const corsHeaders = getCorsHeaders(request);
   try {
-    const userId = await verifyFirebaseIdToken(requireBearer(request));
+    const { uid: userId } = await requireWorkerActiveSession(request, env);
     const body = await request.json();
     const { codeChallenge, codeChallengeMethod, redirectUri, state, deviceName } = body || {};
     if (
@@ -693,7 +693,7 @@ async function handleCompanionToken(request, env) {
 async function handleBrowserExtensionLink(request, env) {
   const corsHeaders = getCorsHeaders(request);
   try {
-    const userId = await verifyFirebaseIdToken(requireBearer(request));
+    const { uid: userId } = await requireWorkerActiveSession(request, env);
     const code = randomSecret(12);
     await env.PAIRING_CODE.get(env.PAIRING_CODE.idFromName(`browser-${code}`)).createBrowserLink({ userId, expiresAt: Date.now() + 10 * 60_000 });
     return json({ code }, 200, corsHeaders);

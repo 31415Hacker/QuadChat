@@ -23,6 +23,20 @@ export default async function handler(req, res) {
       if (!uid || typeof uid !== "string") {
         return res.status(400).json({ error: "Sign in with Google first so the request can be bound to your account." });
       }
+      const bearer = req.headers.authorization || "";
+      if (!bearer.startsWith("Bearer ")) return res.status(401).json({ error: "Sign in with Google first." });
+      let identity;
+      try {
+        identity = await getAuth().verifyIdToken(bearer.slice(7), true);
+      } catch {
+        return res.status(401).json({ error: "Sign in with Google first." });
+      }
+      const now = Math.floor(Date.now() / 1000);
+      if (identity.uid !== uid || identity.firebase?.sign_in_provider !== "google.com" ||
+          String(identity.email || "").toLowerCase() !== String(email).trim().toLowerCase() ||
+          !Number.isSafeInteger(identity.auth_time) || identity.auth_time > now || now - identity.auth_time > 60) {
+        return res.status(401).json({ error: "A fresh Google sign-in is required." });
+      }
     }
     if (kind === "google") {
       if (!process.env.TURNSTILE_SECRET_KEY) {
