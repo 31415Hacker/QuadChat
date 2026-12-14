@@ -78,15 +78,42 @@ function databasePath(account) {
   return `projects/${account.project_id}/databases/(default)`;
 }
 
-function optionalChannelFallback(env) {
-  if (!env.ALPHA_CHANNEL_FALLBACK_MASTER_KEY) return null;
-  const encoded = env.ALPHA_CHANNEL_FALLBACK_MASTER_KEY;
+function decodeChannelMasterKey(encoded) {
   const key = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
   if (key.length !== 32 || btoa(String.fromCharCode(...key)) !== encoded) {
     key.fill(0);
-    throw new Error("Invalid channel fallback key.");
+    throw new Error("Invalid channel master key.");
   }
   return key;
+}
+
+export function channelMasterKeyConfig(env) {
+  const production = env.PRODUCTION_CHANNEL_MASTER_KEY;
+  const primary = production || env.ALPHA_CHANNEL_MASTER_KEY;
+  if (!primary) throw new Error("Missing channel master key.");
+  const names = production
+    ? ["ALPHA_CHANNEL_MASTER_KEY", "ALPHA_CHANNEL_FALLBACK_MASTER_KEY"]
+    : ["ALPHA_CHANNEL_FALLBACK_MASTER_KEY"];
+  const configured = names.filter((name) => env[name] && env[name] !== primary);
+  const keys = [];
+  try {
+    keys.push(decodeChannelMasterKey(primary));
+    for (const name of configured) keys.push(decodeChannelMasterKey(env[name]));
+    if (!production) console.warn("[CHANNEL-KEY] PRODUCTION_CHANNEL_MASTER_KEY unavailable; using ALPHA_CHANNEL_MASTER_KEY.");
+    return {
+      masterKey: keys[0],
+      fallbackMasterKey: keys.slice(1),
+      onFallback: (index) => console.warn(`[CHANNEL-KEY] Decrypted channel key using ${configured[index]} fallback.`)
+    };
+  } catch (error) {
+    keys.forEach((key) => key.fill(0));
+    throw error;
+  }
+}
+
+function clearChannelMasterKeys(masterKey, fallbacks) {
+  masterKey?.fill(0);
+  fallbacks?.forEach((key) => key.fill(0));
 }
 
 // Join only deliberate short-fragment runs before checking: this catches
@@ -1373,6 +1400,7 @@ export default {
         return json({ error: "Alpha channel creation unavailable" }, 503, headers);
       }
       let masterKey;
+      let fallbackMasterKey;
       try {
         const identity = await requireWorkerActiveSession(request, env);
         const reader = request.body?.getReader();
@@ -1432,7 +1460,7 @@ export default {
             consumeNonce: (value) => nonceStore.consumeAlphaProofNonce(value), documentName: docName });
           proofChecks = source.checks;
         }
-        masterKey = Uint8Array.from(atob(env.ALPHA_CHANNEL_MASTER_KEY || ""), (character) => character.charCodeAt(0));
+        ({ masterKey, fallbackMasterKey } = channelMasterKeyConfig(env));
         const escrowPublicKey = JSON.parse(env.ALPHA_ESCROW_PUBLIC_KEY || "null");
         await transitionChannelAuthority({ uid: identity.uid, channelId: body.channelId, action: "create", expectedVersion: 0 }, {
           readDocument: read, documentName: docName, masterKey, escrowPublicKey,
@@ -1447,7 +1475,7 @@ export default {
       } catch {
         return json({ error: "Request denied" }, 403, headers);
       } finally {
-        masterKey?.fill(0);
+        clearChannelMasterKeys(masterKey, fallbackMasterKey);
       }
     }
 
@@ -1460,6 +1488,7 @@ export default {
       }
       let masterKey;
       let fallbackMasterKey;
+      let onFallback;
       try {
         const identity = await requireWorkerActiveSession(request, env);
         const reader = request.body?.getReader();
@@ -1487,19 +1516,17 @@ export default {
         if (!session?.updateTime || session.fields?.uid?.stringValue !== identity.uid ||
             session.fields?.sessionId?.stringValue !== identity.sessionId || session.fields?.status?.stringValue !== "active" ||
             (session.fields?.revoked && session.fields.revoked.booleanValue !== false)) throw new Error();
-        masterKey = Uint8Array.from(atob(env.ALPHA_CHANNEL_MASTER_KEY || ""), (character) => character.charCodeAt(0));
-        fallbackMasterKey = optionalChannelFallback(env);
+        ({ masterKey, fallbackMasterKey, onFallback } = channelMasterKeyConfig(env));
         await deliverChannelKey({ uid: identity.uid, channelId: body.channelId, keyVersion: body.keyVersion }, {
           readDocument: (collection, id) => readFirestoreDoc(account, collection, id), documentName: docName,
           sessionChecks: [{ verify: docName(`users/${identity.uid}/loginSessions`, identity.sessionId), currentDocument: { updateTime: session.updateTime } }],
-          masterKey, fallbackMasterKey, commit: (writes) => commitFirestoreWrites(account, writes)
+          masterKey, fallbackMasterKey, onFallback, commit: (writes) => commitFirestoreWrites(account, writes)
         });
         return json({ ok: true }, 200, headers);
       } catch {
         return json({ error: "Request denied" }, 403, headers);
       } finally {
-        masterKey?.fill(0);
-        fallbackMasterKey?.fill(0);
+        clearChannelMasterKeys(masterKey, fallbackMasterKey);
       }
     }
 
@@ -1516,6 +1543,7 @@ export default {
       let userKey;
       let masterKey;
       let fallbackMasterKey;
+      let onFallback;
       try {
         const identity = await requireWorkerActiveSession(request, env);
         const reader = request.body?.getReader();
@@ -1543,8 +1571,7 @@ export default {
             !Number.isSafeInteger(wrap.keyVersion) || wrap.keyVersion < 1 ||
             typeof wrap.iv !== "string" || typeof wrap.wrappedKey !== "string" || typeof body.userKey !== "string") throw new Error();
         userKey = Uint8Array.from(atob(body.userKey), (character) => character.charCodeAt(0));
-        masterKey = Uint8Array.from(atob(env.ALPHA_CHANNEL_MASTER_KEY || ""), (character) => character.charCodeAt(0));
-        fallbackMasterKey = optionalChannelFallback(env);
+        ({ masterKey, fallbackMasterKey, onFallback } = channelMasterKeyConfig(env));
         if (userKey.length !== 32 || btoa(String.fromCharCode(...userKey)) !== body.userKey || masterKey.length !== 32) throw new Error();
         const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
         const docName = (collection, id) => `${databasePath(account)}/documents/${collection}/${id}`;
@@ -1566,7 +1593,7 @@ export default {
           expectedPublicX: await userKeyProofPublicX(identity.uid, userKey) }, {
           readUser: (uid) => read("crypto-users", uid), consumeNonce: (input) => nonceStore.consumeAlphaProofNonce(input), documentName: docName
         });
-        const grantChecks = await verifyAuthoritativeGrant(identity.uid, wrap, userKey, masterKey, { readDocument: read, documentName: docName, fallbackMasterKey });
+        const grantChecks = await verifyAuthoritativeGrant(identity.uid, wrap, userKey, masterKey, { readDocument: read, documentName: docName, fallbackMasterKey, onFallback });
         await commitFirestoreWrites(account, [
           { verify: docName("users", identity.uid), currentDocument: { updateTime: profile.updateTime } },
           { verify: docName(`users/${identity.uid}/loginSessions`, identity.sessionId), currentDocument: { updateTime: session.updateTime } },
@@ -1581,8 +1608,7 @@ export default {
         return json({ error: "Request denied" }, 403, headers);
       } finally {
         userKey?.fill(0);
-        masterKey?.fill(0);
-        fallbackMasterKey?.fill(0);
+        clearChannelMasterKeys(masterKey, fallbackMasterKey);
       }
     }
 
@@ -1697,6 +1723,8 @@ export default {
         const documentName = (collection, id) => `${databasePath(account)}/documents/${collection}/${id}`;
         let rawUserKey;
         let channelMasterKey;
+        let channelFallbackKeys;
+        let onChannelFallback;
         let googleMasterKey;
         try {
           // Until password-slot proof is available, Google proof is required
@@ -1706,7 +1734,7 @@ export default {
           googleMasterKey = Uint8Array.from(atob(env.GOOGLE_SLOT_MASTER_SECRET || ""), (character) => character.charCodeAt(0));
           if (rawUserKey.length !== 32 || googleMasterKey.length < 32) throw new Error();
           if (body.channelWraps?.length) {
-            channelMasterKey = Uint8Array.from(atob(env.ALPHA_CHANNEL_MASTER_KEY || ""), (character) => character.charCodeAt(0));
+            ({ masterKey: channelMasterKey, fallbackMasterKey: channelFallbackKeys, onFallback: onChannelFallback } = channelMasterKeyConfig(env));
             if (channelMasterKey.length !== 32) throw new Error();
           }
           await provisionInitialUserSlots({ uid: body.userId, slots: body.slots, channelWraps: body.channelWraps }, {
@@ -1722,7 +1750,8 @@ export default {
             return { salt: document.fields?.salt?.stringValue, updateTime: document.updateTime };
           },
           verifyChannelGrant: (uid, wrap) => verifyAuthoritativeGrant(uid, wrap, rawUserKey, channelMasterKey, {
-            readDocument: (collection, id) => readFirestoreDoc(account, collection, id), documentName
+            readDocument: (collection, id) => readFirestoreDoc(account, collection, id), documentName,
+            fallbackMasterKey: channelFallbackKeys, onFallback: onChannelFallback
           }),
           documentName,
           commit: (writes) => commitFirestoreWrites(account, [
@@ -1733,7 +1762,7 @@ export default {
           });
         } finally {
           rawUserKey?.fill(0);
-          channelMasterKey?.fill(0);
+          clearChannelMasterKeys(channelMasterKey, channelFallbackKeys);
           googleMasterKey?.fill(0);
         }
         return json({ ok: true }, 200, headers);

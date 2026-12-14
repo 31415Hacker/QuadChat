@@ -9,7 +9,7 @@ const str = (value) => ({ stringValue: value });
 // snapshots, excluding the profile (which is checked here). All current-membership checks are atomic
 // with the create-only delivery write; no raw user key is accepted.
 export async function deliverChannelKey({ uid, channelId, keyVersion }, {
-  readDocument, documentName, commit, masterKey, fallbackMasterKey = null, sessionChecks
+  readDocument, documentName, commit, masterKey, fallbackMasterKey = null, onFallback = null, sessionChecks
 }) {
   let raw;
   try {
@@ -46,7 +46,7 @@ export async function deliverChannelKey({ uid, channelId, keyVersion }, {
     if (new Set(checks.map((check) => check.verify)).size !== checks.length) throw new Error();
     raw = await openAuthoritativeChannelKey(channelId, keyVersion, {
       channelId, keyVersion, iv: version.fields.iv?.stringValue, ciphertext: version.fields.ciphertext?.stringValue
-    }, masterKey, fallbackMasterKey);
+    }, masterKey, fallbackMasterKey, onFallback);
     const delivery = await sealChannelDelivery({ userId: uid, channelId, keyVersion, recipientPublicKey: publicKey, channelKey: raw });
     await commit([...checks, {
       update: { name: documentName(`crypto-deliveries/${uid}/channels`, `${channelId}__${keyVersion}`), fields: {

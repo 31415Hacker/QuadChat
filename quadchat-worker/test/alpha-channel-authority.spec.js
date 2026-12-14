@@ -38,6 +38,9 @@ describe("alpha channel key authority", () => {
     await expect(openAuthoritativeChannelKey("group", 1, oldRecord, newKey)).rejects.toThrow();
     await expect(openAuthoritativeChannelKey("group", 1, oldRecord, newKey, new Uint8Array(1))).rejects.toThrow();
     await expect(openAuthoritativeChannelKey("updates", 1, oldRecord, newKey, oldKey)).rejects.toThrow();
+    const events = [];
+    expect(await openAuthoritativeChannelKey("group", 1, oldRecord, newKey, [newKey, oldKey], (index) => events.push(index))).toEqual(raw);
+    expect(events).toEqual([1]);
   });
 
   it("verifies a channel grant using the fallback key", async () => {

@@ -4,7 +4,7 @@ import {
 	waitOnExecutionContext,
 	SELF,
 } from "cloudflare:test";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import worker, {
 	buildAutoMuteWrite,
 	buildBadMessageWrite,
@@ -13,11 +13,31 @@ import worker, {
 	remainingJinxWrites,
 	buildSpamIncidentWrite,
 	checkProfanity,
+	channelMasterKeyConfig,
 	findAdminBlockedTerms,
 	getSpamMuteEscalation,
 	normalizeSpacedProfanityCandidates,
 	sha256Hex,
 } from "../src";
+
+it("prefers the production channel key and logs fallback without revealing keys", () => {
+	const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+	try {
+		const prod = btoa(String.fromCharCode(...new Uint8Array(32).fill(1)));
+		const alpha = btoa(String.fromCharCode(...new Uint8Array(32).fill(2)));
+		const config = channelMasterKeyConfig({ PRODUCTION_CHANNEL_MASTER_KEY: prod, ALPHA_CHANNEL_MASTER_KEY: alpha });
+		expect(config.masterKey[0]).toBe(1);
+		expect(config.fallbackMasterKey[0][0]).toBe(2);
+		config.onFallback(0);
+		expect(spy).toHaveBeenCalledWith("[CHANNEL-KEY] Decrypted channel key using ALPHA_CHANNEL_MASTER_KEY fallback.");
+		spy.mockClear();
+		expect(channelMasterKeyConfig({ ALPHA_CHANNEL_MASTER_KEY: alpha }).masterKey[0]).toBe(2);
+		expect(spy).toHaveBeenCalledWith("[CHANNEL-KEY] PRODUCTION_CHANNEL_MASTER_KEY unavailable; using ALPHA_CHANNEL_MASTER_KEY.");
+		expect(() => channelMasterKeyConfig({ PRODUCTION_CHANNEL_MASTER_KEY: "bad", ALPHA_CHANNEL_MASTER_KEY: alpha })).toThrow();
+	} finally {
+		spy.mockRestore();
+	}
+});
 
 it("limits jinx mute writes to the jinx field", () => {
 	const write = buildJinxMuteWrite({ project_id: "example" }, "user-1", true);
