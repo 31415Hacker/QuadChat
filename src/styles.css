@@ -2364,6 +2364,7 @@ button.magic-link-url {
   display: inline-flex;
   gap: 8px;
   max-width: 100%;
+  min-width: 0;
   min-height: 42px;
   padding: 8px 10px;
   text-decoration: none;
@@ -2377,6 +2378,7 @@ button.message-file-link {
 }
 
 button.message-file-link:hover:not(:disabled),
+a.message-file-link:hover,
 button.message-preview-button:hover:not(:disabled) {
   background: var(--bg-hover);
   transform: none;
@@ -2419,9 +2421,21 @@ button.message-document-preview {
 }
 
 .message-file-link span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.message-file-link svg {
+  flex: 0 0 auto;
+}
+
+.message-file-link:focus-visible,
+.message-audio-toggle:focus-visible,
+.message-audio-progress:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
 }
 
 .message-actions {
@@ -3140,16 +3154,22 @@ button.message-document-preview {
   transform: none;
 }
 
+.message-audio-wrap {
+  max-width: 100%;
+  width: 320px;
+}
+
 .message-audio {
   align-items: center;
   background: var(--bg-hover);
   border-radius: 999px;
   box-sizing: border-box;
   display: flex;
-  gap: 6px;
+  gap: 8px;
   max-width: 100%;
-  padding: 7px 10px;
-  width: 12vw;
+  min-width: 0;
+  padding: 4px 12px 4px 4px;
+  width: 100%;
 }
 
 .message-audio audio {
@@ -3163,8 +3183,10 @@ button.message-document-preview {
   color: var(--text-primary);
   display: inline-flex;
   flex: 0 0 auto;
-  min-height: 0;
+  justify-content: center;
+  min-height: 40px;
   padding: 0;
+  width: 40px;
 }
 
 .message-audio-time {
@@ -3172,17 +3194,13 @@ button.message-document-preview {
   flex: 0 0 auto;
   font-family: ui-monospace, monospace;
   font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .message-audio-progress {
   accent-color: var(--accent-primary);
   flex: 1 1 auto;
-  min-width: 8px;
-}
-
-.message-audio-volume {
-  color: var(--text-tertiary);
-  flex: 0 0 auto;
+  min-width: 24px;
 }
 
 .file-preview-audio-wrap {

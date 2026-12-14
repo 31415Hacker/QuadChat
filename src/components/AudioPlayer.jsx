@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Pause, Play, Volume2 } from "lucide-react";
+import { Pause, Play } from "lucide-react";
 
 function formatTime(value) {
   if (!Number.isFinite(value) || value < 0) return "0:00";
@@ -13,6 +13,7 @@ export default function AudioPlayer({ src, type, className = "" }) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [error, setError] = useState(false);
 
   async function togglePlayback() {
     const audio = audioRef.current;
@@ -20,8 +21,10 @@ export default function AudioPlayer({ src, type, className = "" }) {
     if (audio.paused) {
       try {
         await audio.play();
+        setError(false);
       } catch {
         setIsPlaying(false);
+        setError(true);
       }
     } else {
       audio.pause();
@@ -36,13 +39,15 @@ export default function AudioPlayer({ src, type, className = "" }) {
   }
 
   return (
-    <div className={`message-audio ${className}`}>
+    <div className={`message-audio-wrap ${className}`}>
+    <div className="message-audio">
       <audio
         ref={audioRef}
         preload="metadata"
         src={src}
         onDurationChange={(event) => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
         onEnded={() => setIsPlaying(false)}
+        onError={() => setError(true)}
         onPause={() => setIsPlaying(false)}
         onPlay={() => setIsPlaying(true)}
         onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
@@ -56,6 +61,7 @@ export default function AudioPlayer({ src, type, className = "" }) {
       <input
         aria-label="Audio progress"
         className="message-audio-progress"
+        disabled={!duration}
         max={duration || 0}
         min="0"
         onChange={seek}
@@ -64,7 +70,8 @@ export default function AudioPlayer({ src, type, className = "" }) {
         value={Math.min(currentTime, duration || 0)}
       />
       <span className="message-audio-time">{formatTime(duration)}</span>
-      <Volume2 className="message-audio-volume" size={15} aria-hidden="true" />
+    </div>
+    {error ? <span className="message-attachment-error" role="status">Could not play audio. Try again or download the file.</span> : null}
     </div>
   );
 }
