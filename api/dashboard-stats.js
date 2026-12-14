@@ -292,8 +292,7 @@ export default async function handler(req, res) {
         vercel: publicConnection(vercelConnection),
         github: publicConnection(githubConnection)
       },
-      history,
-      purgomalum: { available: true, endpoint: "www.purgomalum.com/service/json", telemetry: "The provider does not expose account usage telemetry." }
+      history
     };
     statsCache = { createdAt: Date.now(), data };
     return res.status(200).json(data);

@@ -12,7 +12,7 @@ import worker, {
 	buildGenerationCheckedJinxWrite,
 	remainingJinxWrites,
 	buildSpamIncidentWrite,
-	findStandaloneProfanity,
+	checkProfanity,
 	findAdminBlockedTerms,
 	getSpamMuteEscalation,
 	normalizeSpacedProfanityCandidates,
@@ -66,37 +66,33 @@ describe("QuadChat Presence worker", () => {
 
 describe("Swear filter standalone detection", () => {
 	it("flags a standalone profane word even with punctuation", () => {
-		expect(findStandaloneProfanity("you (shit) now", "you (****) now")).toEqual(["shit"]);
-		expect(findStandaloneProfanity("i hate shit, seriously", "i hate ****, seriously")).toEqual(
+		expect(checkProfanity("you (shit) now")).toEqual(["shit"]);
+		expect(checkProfanity("i hate shit, seriously")).toEqual(
 			["shit"],
 		);
-		expect(findStandaloneProfanity("shit", "****")).toEqual(["shit"]);
+		expect(checkProfanity("shit")).toEqual(["shit"]);
 	});
 
 	it("does not flag the word embedded in a keyboard smash", () => {
 		expect(
-			findStandaloneProfanity("fhrsogrsgosdj(shit)reijgwsldkmg", "fhrsogrsgosdj(****)reijgwsldkmg"),
+			checkProfanity("fhrsogrsgosdj(shit)reijgwsldkmg"),
 		).toEqual([]);
 		expect(
-			findStandaloneProfanity("FHR SOGRS GOSDJ(SHIT)REIJGWSLDKMG", "FHR SOGRS GOSDJ(****)REIJGWSLDKMG"),
+			checkProfanity("FHR SOGRS GOSDJ(SHIT)REIJGWSLDKMG"),
 		).toEqual([]);
 	});
 
 	it("flags derived shout-phrases but leaves clean text alone", () => {
-		expect(findStandaloneProfanity("you are a shithead", "you are a ********")).toEqual(["shithead"]);
-		expect(findStandaloneProfanity("this is class time", "this is class time")).toEqual([]);
-		expect(findStandaloneProfanity("password123", "password123")).toEqual([]);
+		expect(checkProfanity("you are a shithead")).toEqual(["shithead"]);
+		expect(checkProfanity("this is class time")).toEqual([]);
+		expect(checkProfanity("password123")).toEqual([]);
 	});
 
-  it("returns empty when nothing was censored", () => {
-    expect(findStandaloneProfanity("hello world", "hello world")).toEqual([]);
-  });
-
-	it("does not flag censored one- or two-character tokens", () => {
-    expect(findStandaloneProfanity("MINE CRAFT A D D I C T!", "MINE CRAFT A * * * * *!"))
-      .toEqual([]);
-    expect(findStandaloneProfanity("ok", "**")).toEqual([]);
-  });
+	it("supports list phrases, repeated letters, and case", () => {
+		expect(checkProfanity("a (BLOW JOB)!")).toContain("blow job");
+		expect(checkProfanity("FUUUCK")).toContain("fuuuck");
+		expect(checkProfanity("hello world")).toEqual([]);
+	});
 });
 
 describe("Moderation CORS", () => {
@@ -120,7 +116,7 @@ describe("Moderation CORS", () => {
 		expect(normalizeSpacedProfanityCandidates("s h i t")).toBe("shit");
 		expect(normalizeSpacedProfanityCandidates("sh it")).toBe("shit");
 		expect(normalizeSpacedProfanityCandidates("W O R D")).toBe("WORD");
-		expect(findStandaloneProfanity(normalizeSpacedProfanityCandidates("s h i t"), "****")).toEqual(["shit"]);
+		expect(checkProfanity("s h i t")).toEqual(["shit"]);
 	});
 
 	it("does not merge normal words or embedded text", () => {

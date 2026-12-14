@@ -15,6 +15,7 @@ import { registerRecipient } from "./alpha-recipient-registration.js";
 import { deliverChannelKey } from "./alpha-deliver-channel.js";
 import { transitionChannelAuthority } from "./alpha-channel-transition.js";
 import { activateGoogleStage } from "./alpha-google-activation.js";
+import { findListedProfanity } from "./profanity.js";
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const FIREBASE_SERVER_SCOPES = [
@@ -26,8 +27,6 @@ const FIRESTORE_BASE = "https://firestore.googleapis.com/v1";
 const JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 
-const PROFANITY_API = "https://www.purgomalum.com/service/json";
-const PROFANITY_FILL = "*";
 // Explicit terms chosen by the QuadChat administrator. These are evaluated
 // after spaced-fragment normalization, so "F u" cannot evade the "fu" rule.
 const ADMIN_BLOCKED_TERMS = new Set(["fu"]);
@@ -79,37 +78,6 @@ function databasePath(account) {
   return `projects/${account.project_id}/databases/(default)`;
 }
 
-export function findStandaloneProfanity(originalText, censoredText) {
-  if (!originalText || !censoredText || originalText === censoredText) {
-    return [];
-  }
-
-  const originalChunks = originalText.split(/\s+/).filter(Boolean);
-  const censoredChunks = censoredText.split(/\s+/).filter(Boolean);
-  const caught = [];
-
-  for (let i = 0; i < originalChunks.length; i++) {
-    const censored = censoredChunks[i] || "";
-    if (!censored.includes(PROFANITY_FILL)) continue;
-
-    const lettersRemaining = censored
-      .split(PROFANITY_FILL)
-      .join("")
-      .replace(/[^a-zA-Z0-9]/g, "");
-    if (lettersRemaining.length > 0) continue;
-
-    const word = originalChunks[i].replace(/[^a-zA-Z0-9]/g, "");
-    // PurgoMalum occasionally censors harmless one- or two-character tokens
-    // (for example, a single "D" in spaced-out text). No supported profanity
-    // is that short, so rejecting them prevents an automatic mute false
-    // positive while retaining normal three-character words such as "ass".
-    if (word.length >= 3) caught.push(word);
-  }
-
-  return caught;
-}
-
-// PurgoMalum treats whitespace-separated characters as separate clean tokens.
 // Join only deliberate short-fragment runs before checking: this catches
 // "s h i t" and "sh it" without changing a normal sentence or allowing an
 // embedded substring such as "class".
@@ -129,23 +97,13 @@ export function findAdminBlockedTerms(text) {
   )];
 }
 
-async function checkProfanity(text) {
-  try {
-    const normalizedText = normalizeSpacedProfanityCandidates(text);
-    const params = new URLSearchParams({ text: normalizedText, fill_char: PROFANITY_FILL });
-    const response = await fetch(`${PROFANITY_API}?${params.toString()}`);
-    if (!response.ok) return null;
-    const data = await response.json();
-    const censored = typeof data?.result === "string" ? data.result : null;
-    if (censored === null) return null;
-    return [...new Set([
-      ...findStandaloneProfanity(normalizedText, censored),
-      ...findAdminBlockedTerms(normalizedText)
-    ])];
-  } catch (err) {
-    console.error("[PROFANITY] moderation API unreachable, failing open:", err?.message || err);
-    return null;
-  }
+export function checkProfanity(text) {
+  const normalizedText = normalizeSpacedProfanityCandidates(text);
+  return [...new Set([
+    ...findListedProfanity(text),
+    ...findListedProfanity(normalizedText),
+    ...findAdminBlockedTerms(normalizedText)
+  ])];
 }
 
 async function readFirestoreDoc(account, collection, docId, fieldMask = null) {
@@ -484,9 +442,8 @@ async function handleModerate(request, env, strict = false) {
     }
   }
 
-  const words = await checkProfanity(text);
-  if (strict && !words) return json({ error: "moderation_unavailable" }, 503, corsHeaders);
-  if (!words || words.length === 0) {
+  const words = checkProfanity(text);
+  if (words.length === 0) {
     return json({ flagged: false, words: [] }, 200, corsHeaders);
   }
 

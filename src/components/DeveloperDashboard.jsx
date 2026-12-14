@@ -473,9 +473,6 @@ export default function DeveloperDashboard() {
           <StatTable rows={[["Repository", <SensitiveValue value={liveStats.github.repository} />], ...(liveStats.github.workflows || []).map((workflow) => [workflow.name, workflow.lastRun ? `${workflow.lastRun.conclusion || workflow.lastRun.status} · ${date(workflow.lastRun.createdAt)}` : workflow.state])]} />
         </ProviderSection>
 
-        <ProviderSection title="PurgoMalum" description="Profanity moderation service." provider={liveStats.purgomalum}>
-          <StatTable rows={[["Endpoint", <SensitiveValue value={liveStats.purgomalum.endpoint} />], ["Usage telemetry", liveStats.purgomalum.telemetry]]} />
-        </ProviderSection>
       </> : null}
 
       <section className="developer-dashboard-section">
