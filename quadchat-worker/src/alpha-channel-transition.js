@@ -21,9 +21,18 @@ export async function transitionChannelAuthority({ uid, channelId, action, expec
         !(masterKey instanceof Uint8Array) || masterKey.length !== 32 ||
         !Array.isArray(additionalChecks) || !additionalChecks.length ||
         additionalChecks.some((check) => typeof check?.verify !== "string" || typeof check.currentDocument?.updateTime !== "string")) throw deny();
+    // The coordinator must provision this document before transitions are
+    // enabled. Verify its snapshot in the write commit so a cutover beginning
+    // after this read cannot race a key created under the old master key.
+    const barrier = await readDocument("settings", "channel-key-rotation");
+    if (typeof barrier?.updateTime !== "string" || !barrier.updateTime ||
+        barrier.fields?.active?.booleanValue !== false) throw deny();
     const profile = await readDocument("users", uid);
     if (!profile?.updateTime || profile.fields?.banned?.booleanValue === true) throw deny();
-    const checks = [{ verify: documentName("users", uid), currentDocument: { updateTime: profile.updateTime } }, ...additionalChecks];
+    const checks = [
+      { verify: documentName("settings", "channel-key-rotation"), currentDocument: { updateTime: barrier.updateTime } },
+      { verify: documentName("users", uid), currentDocument: { updateTime: profile.updateTime } }, ...additionalChecks
+    ];
     if (GROUPS.has(channelId)) {
       if (profile.fields?.isAdmin?.booleanValue !== true && profile.fields?.isDeveloper?.booleanValue !== true) throw deny();
     } else {

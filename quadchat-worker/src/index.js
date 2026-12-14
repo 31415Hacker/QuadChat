@@ -78,6 +78,17 @@ function databasePath(account) {
   return `projects/${account.project_id}/databases/(default)`;
 }
 
+function optionalChannelFallback(env) {
+  if (!env.ALPHA_CHANNEL_FALLBACK_MASTER_KEY) return null;
+  const encoded = env.ALPHA_CHANNEL_FALLBACK_MASTER_KEY;
+  const key = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+  if (key.length !== 32 || btoa(String.fromCharCode(...key)) !== encoded) {
+    key.fill(0);
+    throw new Error("Invalid channel fallback key.");
+  }
+  return key;
+}
+
 // Join only deliberate short-fragment runs before checking: this catches
 // "s h i t" and "sh it" without changing a normal sentence or allowing an
 // embedded substring such as "class".
@@ -1448,6 +1459,7 @@ export default {
         return json({ error: "Alpha delivery unavailable" }, 503, headers);
       }
       let masterKey;
+      let fallbackMasterKey;
       try {
         const identity = await requireWorkerActiveSession(request, env);
         const reader = request.body?.getReader();
@@ -1476,16 +1488,18 @@ export default {
             session.fields?.sessionId?.stringValue !== identity.sessionId || session.fields?.status?.stringValue !== "active" ||
             (session.fields?.revoked && session.fields.revoked.booleanValue !== false)) throw new Error();
         masterKey = Uint8Array.from(atob(env.ALPHA_CHANNEL_MASTER_KEY || ""), (character) => character.charCodeAt(0));
+        fallbackMasterKey = optionalChannelFallback(env);
         await deliverChannelKey({ uid: identity.uid, channelId: body.channelId, keyVersion: body.keyVersion }, {
           readDocument: (collection, id) => readFirestoreDoc(account, collection, id), documentName: docName,
           sessionChecks: [{ verify: docName(`users/${identity.uid}/loginSessions`, identity.sessionId), currentDocument: { updateTime: session.updateTime } }],
-          masterKey, commit: (writes) => commitFirestoreWrites(account, writes)
+          masterKey, fallbackMasterKey, commit: (writes) => commitFirestoreWrites(account, writes)
         });
         return json({ ok: true }, 200, headers);
       } catch {
         return json({ error: "Request denied" }, 403, headers);
       } finally {
         masterKey?.fill(0);
+        fallbackMasterKey?.fill(0);
       }
     }
 
@@ -1501,6 +1515,7 @@ export default {
       }
       let userKey;
       let masterKey;
+      let fallbackMasterKey;
       try {
         const identity = await requireWorkerActiveSession(request, env);
         const reader = request.body?.getReader();
@@ -1529,6 +1544,7 @@ export default {
             typeof wrap.iv !== "string" || typeof wrap.wrappedKey !== "string" || typeof body.userKey !== "string") throw new Error();
         userKey = Uint8Array.from(atob(body.userKey), (character) => character.charCodeAt(0));
         masterKey = Uint8Array.from(atob(env.ALPHA_CHANNEL_MASTER_KEY || ""), (character) => character.charCodeAt(0));
+        fallbackMasterKey = optionalChannelFallback(env);
         if (userKey.length !== 32 || btoa(String.fromCharCode(...userKey)) !== body.userKey || masterKey.length !== 32) throw new Error();
         const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
         const docName = (collection, id) => `${databasePath(account)}/documents/${collection}/${id}`;
@@ -1550,7 +1566,7 @@ export default {
           expectedPublicX: await userKeyProofPublicX(identity.uid, userKey) }, {
           readUser: (uid) => read("crypto-users", uid), consumeNonce: (input) => nonceStore.consumeAlphaProofNonce(input), documentName: docName
         });
-        const grantChecks = await verifyAuthoritativeGrant(identity.uid, wrap, userKey, masterKey, { readDocument: read, documentName: docName });
+        const grantChecks = await verifyAuthoritativeGrant(identity.uid, wrap, userKey, masterKey, { readDocument: read, documentName: docName, fallbackMasterKey });
         await commitFirestoreWrites(account, [
           { verify: docName("users", identity.uid), currentDocument: { updateTime: profile.updateTime } },
           { verify: docName(`users/${identity.uid}/loginSessions`, identity.sessionId), currentDocument: { updateTime: session.updateTime } },
@@ -1566,6 +1582,7 @@ export default {
       } finally {
         userKey?.fill(0);
         masterKey?.fill(0);
+        fallbackMasterKey?.fill(0);
       }
     }
 

@@ -26,20 +26,29 @@ export async function sealAuthoritativeChannelKey(channelId, keyVersion, channel
   return { channelId, keyVersion, iv: btoa(String.fromCharCode(...iv)), ciphertext: btoa(String.fromCharCode(...new Uint8Array(ciphertext))) };
 }
 
-export async function openAuthoritativeChannelKey(channelId, keyVersion, record, masterKey) {
+export async function openAuthoritativeChannelKey(channelId, keyVersion, record, masterKey, fallbackMasterKey = null) {
   if (!ID.test(channelId) || !Number.isSafeInteger(keyVersion) || keyVersion < 1 ||
       record?.channelId !== channelId || record?.keyVersion !== keyVersion) throw deny();
-  const raw = new Uint8Array(await crypto.subtle.decrypt({
-    name: "AES-GCM", iv: decode(record.iv, 12),
-    additionalData: context("quadchat-channel-authority-v1", channelId, keyVersion)
-  }, await aes(masterKey), decode(record.ciphertext, 48)));
-  if (raw.length !== 32) { raw.fill(0); throw deny(); }
-  return raw;
+  if (!(masterKey instanceof Uint8Array) || masterKey.length !== 32 ||
+      (fallbackMasterKey !== null && (!(fallbackMasterKey instanceof Uint8Array) || fallbackMasterKey.length !== 32))) throw deny();
+  const iv = decode(record.iv, 12);
+  const ciphertext = decode(record.ciphertext, 48);
+  for (const key of [masterKey, fallbackMasterKey].filter(Boolean)) {
+    try {
+      const raw = new Uint8Array(await crypto.subtle.decrypt({
+        name: "AES-GCM", iv,
+        additionalData: context("quadchat-channel-authority-v1", channelId, keyVersion)
+      }, await aes(key), ciphertext));
+      if (raw.length !== 32) { raw.fill(0); throw deny(); }
+      return raw;
+    } catch { /* Authentication failure: try the other configured key. */ }
+  }
+  throw deny();
 }
 
 // readDocument is a trusted Firestore server read returning REST documents.
 // Returned verify writes must be committed atomically with the member wrap.
-export async function verifyAuthoritativeGrant(uid, wrap, userKey, masterKey, { readDocument, documentName }) {
+export async function verifyAuthoritativeGrant(uid, wrap, userKey, masterKey, { readDocument, documentName, fallbackMasterKey = null }) {
   let canonical;
   let proposed;
   try {
@@ -62,10 +71,10 @@ export async function verifyAuthoritativeGrant(uid, wrap, userKey, masterKey, { 
       if (!dm?.updateTime || !dm.fields?.participants?.arrayValue?.values?.some((member) => member.stringValue === uid)) throw deny();
       checks.push({ verify: documentName("dms", channelId), currentDocument: { updateTime: dm.updateTime } });
     }
-    canonical = new Uint8Array(await crypto.subtle.decrypt({
-      name: "AES-GCM", iv: decode(version.fields.iv?.stringValue, 12),
-      additionalData: context("quadchat-channel-authority-v1", channelId, wrap.keyVersion)
-    }, await aes(masterKey), decode(version.fields.ciphertext?.stringValue, 48)));
+    canonical = await openAuthoritativeChannelKey(channelId, wrap.keyVersion, {
+      channelId, keyVersion: wrap.keyVersion,
+      iv: version.fields.iv?.stringValue, ciphertext: version.fields.ciphertext?.stringValue
+    }, masterKey, fallbackMasterKey);
     proposed = new Uint8Array(await crypto.subtle.decrypt({
       name: "AES-GCM", iv: decode(wrap.iv, 12),
       additionalData: context("quadchat-3.0-slot", "channel", channelId, wrap.keyVersion, uid)

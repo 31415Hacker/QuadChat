@@ -52,7 +52,7 @@ service cloud.firestore {
     }
 
     function isAdminEmail() {
-      return signedIn() && request.auth.token.admin == true;
+      return signedIn() && request.auth.token.get('admin', false) == true;
     }
 
     function isNotMuted() {

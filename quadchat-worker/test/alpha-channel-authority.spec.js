@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sealAuthoritativeChannelKey, verifyAuthoritativeGrant } from "../src/alpha-channel-authority.js";
+import { openAuthoritativeChannelKey, sealAuthoritativeChannelKey, verifyAuthoritativeGrant } from "../src/alpha-channel-authority.js";
 
 const enc = new TextEncoder();
 const b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
@@ -27,6 +27,27 @@ async function setup(channelId = "dm_alice_bob") {
 }
 
 describe("alpha channel key authority", () => {
+  it("reads records under either key during rotation and fails closed without the matching key", async () => {
+    const oldKey = crypto.getRandomValues(new Uint8Array(32));
+    const newKey = crypto.getRandomValues(new Uint8Array(32));
+    const raw = crypto.getRandomValues(new Uint8Array(32));
+    const oldRecord = await sealAuthoritativeChannelKey("group", 1, raw, oldKey);
+    const newRecord = await sealAuthoritativeChannelKey("group", 1, raw, newKey);
+    expect(await openAuthoritativeChannelKey("group", 1, oldRecord, newKey, oldKey)).toEqual(raw);
+    expect(await openAuthoritativeChannelKey("group", 1, newRecord, newKey, oldKey)).toEqual(raw);
+    await expect(openAuthoritativeChannelKey("group", 1, oldRecord, newKey)).rejects.toThrow();
+    await expect(openAuthoritativeChannelKey("group", 1, oldRecord, newKey, new Uint8Array(1))).rejects.toThrow();
+    await expect(openAuthoritativeChannelKey("updates", 1, oldRecord, newKey, oldKey)).rejects.toThrow();
+  });
+
+  it("verifies a channel grant using the fallback key", async () => {
+    const data = await setup();
+    const next = crypto.getRandomValues(new Uint8Array(32));
+    expect(await verifyAuthoritativeGrant("alice", data.wrap, data.user, next, {
+      ...data.deps, fallbackMasterKey: data.master
+    })).toHaveLength(3);
+    await expect(verifyAuthoritativeGrant("alice", data.wrap, data.user, next, data.deps)).rejects.toThrow();
+  });
   it("verifies the canonical key and binds the grant to membership and version", async () => {
     const { master, user, wrap, deps } = await setup();
     const checks = await verifyAuthoritativeGrant("alice", wrap, user, master, deps);
