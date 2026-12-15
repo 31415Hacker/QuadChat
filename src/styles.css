@@ -3173,6 +3173,12 @@ button.message-document-preview {
   display: none;
 }
 
+.message-audio::after {
+  content: "";
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 .message-audio-toggle {
   align-items: center;
   background: var(--bg-hover);
@@ -3210,7 +3216,7 @@ button.message-document-preview {
   border-radius: 0;
   box-shadow: none;
   cursor: pointer;
-  flex: 1 1 auto;
+  flex: 3 1 0;
   height: 28px;
   margin: 0;
   min-width: 24px;
