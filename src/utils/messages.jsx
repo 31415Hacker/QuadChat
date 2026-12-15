@@ -2,6 +2,7 @@ import { Fragment } from "react";
 import { VIDEO_EXT_REGEX } from "../constants.js";
 import { getProfileName, normalizeName, splitTrailingPunctuation } from "./names.js";
 import { tokenizeMarkdown } from "./markdown.js";
+import CodeBlock from "../components/CodeBlock.jsx";
 
 export function safeUrl(str) {
   if (typeof str !== "string" || !str.trim()) return "";
@@ -94,7 +95,7 @@ export function renderMessageText(
   return tokenizeMarkdown(String(text)).map((token, index) => {
     if (token.type === "text") return <Fragment key={index}>{renderPlain(token.raw)}</Fragment>;
     if (token.type === "code") return <code className="message-inline-code" key={index}>{token.content}</code>;
-    if (token.type === "code-block") return <pre className="message-code-block" key={index}><code>{token.content}</code></pre>;
+    if (token.type === "code-block") return <CodeBlock key={index} code={token.content} language={token.language} />;
     if (token.type === "link") return <a key={index} href={safeUrl(token.url)} target="_blank" rel="noopener noreferrer">{token.content}</a>;
     if (token.type === "bold") return <strong key={index}>{renderPlain(token.content)}</strong>;
     if (token.type === "italic") return <em key={index}>{renderPlain(token.content)}</em>;
