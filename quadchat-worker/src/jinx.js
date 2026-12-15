@@ -2,32 +2,40 @@
 // supplied by the server, never by clients.
 export function advanceJinx(state, { userId, text, now }) {
   const current = state || {};
-  const latestAt = Math.max(now, ...(current.recent || []).map((entry) => entry.at));
+  const latestAt = Math.max(now, ...(current.recent || []).map((entry) => entry.at),
+    ...(current.recentClaims || []).map((entry) => entry.at));
   const recent = (current.recent || []).filter((entry) => latestAt - entry.at <= 5000);
+  const recentClaims = (current.recentClaims || []).filter((entry) => latestAt - entry.at <= 5000);
   const completed = (current.matches || []).filter((match) => now > match.deadline);
   const matches = (current.matches || []).filter((match) => now <= match.deadline)
     .map((match) => ({ ...match, users: [...match.users], claims: [...match.claims] }));
   const normalized = text.trim().replace(/\s+/g, " ").toLocaleLowerCase();
   if (normalized === "jinx") {
+    recentClaims.push({ userId, at: now });
     for (const match of matches) {
-      if (match.users.includes(userId) && !match.claims.includes(userId)) match.claims.push(userId);
+      if (now >= (match.matchedAt ?? match.firstAt) && match.users.includes(userId) && !match.claims.includes(userId)) match.claims.push(userId);
     }
   } else if (normalized) {
     const peers = recent.filter((entry) => entry.text === normalized && entry.userId !== userId && Math.abs(now - entry.at) <= 1000);
     if (peers.length) {
       const firstAt = Math.min(now, ...peers.map((entry) => entry.at));
-      const deadline = Math.max(now, ...peers.map((entry) => entry.at)) + 4000;
+      const matchedAt = Math.max(now, ...peers.map((entry) => entry.at));
+      const deadline = matchedAt + 4000;
       let match = matches.find((item) => item.text === normalized && item.firstAt === firstAt);
       if (!match) {
-        match = { text: normalized, firstAt, deadline, users: [], claims: [] };
+        match = { text: normalized, firstAt, matchedAt, deadline, users: [], claims: [] };
         matches.push(match);
       }
       match.users = [...new Set([...match.users, userId, ...peers.map((entry) => entry.userId)])];
       match.deadline = Math.max(match.deadline, deadline);
+      for (const claim of recentClaims) {
+        if (claim.at >= match.matchedAt && claim.at <= match.deadline &&
+            match.users.includes(claim.userId) && !match.claims.includes(claim.userId)) match.claims.push(claim.userId);
+      }
     }
     recent.push({ userId, text: normalized, at: now });
   }
-  return { state: { ...current, recent, matches }, completed };
+  return { state: { ...current, recent, recentClaims, matches }, completed };
 }
 
 export function resolveJinx(match) {

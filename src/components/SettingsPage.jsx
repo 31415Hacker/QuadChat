@@ -505,7 +505,7 @@ export default function SettingsPage({
                   Manage your password and connected sign-in methods.
                 </p>
                 <AccountSessions user={user} onSignOut={onSessionSignOut} />
-                <section className="settings-section-box">
+                <section className="settings-section-box server-visibility">
                   <div>
                     <h3>Server address visibility</h3>
                     <p>Allow people to view the Minecraft server address from your profile. It is never shown in the public sidebar.</p>
@@ -520,21 +520,22 @@ export default function SettingsPage({
                   </label>
                 </section>
 
-                <section className="settings-section-box settings-section-box--stacked">
+                <section className="settings-section-box server-address-list">
                   <div>
                     <h3>Server address list</h3>
                     <p>{serverAddressPrivacy.mode === "blocklist" ? "Blocked addresses cannot be viewed from your profile." : "Only listed addresses can be viewed from your profile."}</p>
                   </div>
-                  <label className="dm-sound-option">
+                  <label className="dm-sound-option server-address-option">
                     <input checked={serverAddressPrivacy.mode === "blocklist"} name="server-address-mode" onChange={() => setServerAddressPrivacy((current) => ({ ...current, mode: "blocklist" }))} type="radio" />
                     <span>Blocklist — allow addresses except those listed</span>
                   </label>
-                  <label className="dm-sound-option">
+                  <label className="dm-sound-option server-address-option">
                     <input checked={serverAddressPrivacy.mode === "allowlist"} name="server-address-mode" onChange={() => setServerAddressPrivacy((current) => ({ ...current, mode: "allowlist" }))} type="radio" />
                     <span>Allowlist — block addresses except those listed</span>
                   </label>
                   <textarea
                     aria-label="Server addresses"
+                    className="server-address-input"
                     maxLength={25400}
                     onChange={(event) => setServerAddressPrivacy((current) => ({ ...current, addresses: [...new Set(event.target.value.split(/[\n,]+/).map((address) => address.trim().toLowerCase()).filter(Boolean))].slice(0, 100) }))}
                     placeholder="play.example.com:25565&#10;example.net"

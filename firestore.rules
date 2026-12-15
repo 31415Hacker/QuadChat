@@ -415,6 +415,29 @@ service cloud.firestore {
         && (resource.data.userId == request.auth.uid || isAdmin());
     }
 
+    match /messages/{channel}/messages/{messageId}/encrypted-rsvps/{userId} {
+      function parentMessage() {
+        return get(/databases/$(database)/documents/messages/$(channel)/messages/$(messageId));
+      }
+      allow read: if signedIn() && (!isDmChannel(channel) || isDmParticipant(channel))
+        && ("encrypted" in parentMessage().data)
+        && (!("deleted" in parentMessage().data) || parentMessage().data.deleted != true);
+      allow create, update: if isActiveUser() && isNotMuted() && isNotJinxMuted()
+        && request.auth.uid == userId && (!isDmChannel(channel) || isDmParticipant(channel))
+        && ("encrypted" in parentMessage().data)
+        && (!("deleted" in parentMessage().data) || parentMessage().data.deleted != true)
+        && request.resource.data.keys().hasOnly(["v", "iv", "ciphertext", "keyVersion"])
+        && request.resource.data.keys().hasAll(["v", "iv", "ciphertext", "keyVersion"])
+        && request.resource.data.v == 2
+        && request.resource.data.keyVersion == parentMessage().data.encrypted.keyVersion
+        && request.resource.data.iv is string && request.resource.data.iv.matches('^[A-Za-z0-9+/]{16}$')
+        && request.resource.data.ciphertext is string && request.resource.data.ciphertext.size() >= 24
+        && request.resource.data.ciphertext.size() <= 2048
+        && request.resource.data.ciphertext.matches('^[A-Za-z0-9+/]+={0,2}$');
+      allow delete: if isActiveUser() && isNotMuted() && isNotJinxMuted()
+        && request.auth.uid == userId && (!isDmChannel(channel) || isDmParticipant(channel));
+    }
+
     // Direct Messages
     match /dms/{dmId} {
       allow read: if signedIn() && (resource == null || request.auth.uid in resource.data.participants);

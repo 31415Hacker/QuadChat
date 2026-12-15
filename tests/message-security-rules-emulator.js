@@ -62,6 +62,25 @@ assert.equal((await fire("messages/group/messages/alpha-stale", "PATCH", { field
   "stale encrypted version is denied");
 assert.equal((await fire("messages/group/messages/alpha-dual", "PATCH", { fields: { ...encryptedFields, text: str("plaintext") } }, "alice")).status, 403,
   "encrypted payload cannot include plaintext");
+const rsvpFields = { v: { integerValue: "2" }, keyVersion: { integerValue: "4" },
+  iv: str("A".repeat(16)), ciphertext: str("A".repeat(24)) };
+assert.equal((await fire("messages/group/messages/alpha-ok/encrypted-rsvps/bob", "PATCH", { fields: rsvpFields }, "bob")).ok, true,
+  "a member can write their encrypted RSVP");
+assert.equal((await fire("messages/group/messages/alpha-ok/encrypted-rsvps/bob", "PATCH", { fields: rsvpFields }, "alice")).status, 403,
+  "another member cannot replace an RSVP");
+assert.equal((await fire("messages/group/messages/alpha-ok/encrypted-rsvps/bob", "GET", undefined, "alice")).ok, true,
+  "channel members can read encrypted RSVPs");
+assert.equal((await fire("messages/group/messages/alpha-ok/encrypted-rsvps/bob", "PATCH",
+  { fields: { ...rsvpFields, status: str("coming") } }, "bob")).status, 403,
+  "RSVPs cannot include plaintext");
+assert.equal((await fire("messages/group/messages/alpha-ok/encrypted-rsvps/bob", "PATCH",
+  { fields: { ...rsvpFields, keyVersion: { integerValue: "3" } } }, "bob")).status, 403,
+  "RSVP key version must match the post");
+await fire(`messages/${channel}/messages/encrypted-post`, "PATCH", { fields: encryptedFields });
+assert.equal((await fire(`messages/${channel}/messages/encrypted-post/encrypted-rsvps/eve`, "PATCH",
+  { fields: rsvpFields }, "eve")).status, 403, "nonparticipants cannot RSVP to a DM");
+assert.equal((await fire(`messages/${channel}/messages/encrypted-post/encrypted-rsvps/bob`, "GET", undefined, "eve")).status, 403,
+  "nonparticipants cannot read DM RSVPs");
 const mediaKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 const mediaContext = { channelId: "group", keyVersion: 4, cloudName: "fixture" };
 const mediaUrl = "https://res.cloudinary.com/fixture/raw/authenticated/s--AbCd1234--/v1/encrypted.dat";

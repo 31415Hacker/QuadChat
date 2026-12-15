@@ -98,6 +98,8 @@ import { decodeAlphaAnnouncement, encodeAlphaAnnouncement, isAlphaCommand, resol
 import { decodeAlphaReply, encodeAlphaReply } from "./crypto/alpha-reply.js";
 import { createAlphaAttachment, validateAlphaFile } from "./crypto/alpha-attachments.js";
 import { decodeAlphaMediaMessage, encodeAlphaMediaMessage } from "./crypto/alpha-media-message.js";
+import { encodeAlphaGamingPost } from "./crypto/alpha-gaming.js";
+import KeyboardShortcuts from "./components/KeyboardShortcuts.jsx";
 import { signOutCurrentSession } from "./utils/accountSessions.js";
 import { bootstrapFreshSession, isTransientSessionError, validateSessionUser } from "./utils/sessionBootstrap.js";
 import {
@@ -5936,6 +5938,7 @@ export default function App() {
         onConfirm={() => closeConfirm(true)}
         onCancel={() => closeConfirm(false)}
       />
+      {user ? <KeyboardShortcuts /> : null}
       {user && passwordKeyBridge ? (
         <PasswordKeyBridgeDialog
           email={passwordKeyBridge.email}
@@ -5967,7 +5970,20 @@ export default function App() {
           setShowGamingPost(false);
           setGamingPostCard(null);
           try {
-            await addMessageWithOptimisticState({ ...post, userId: sessionUserId });
+            if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") {
+              if (!user || !sessionUserId || isJinxMuted || (!isCurrentUserAdmin && isProfileMuted(currentProfile))) {
+                throw new Error("You cannot send messages while muted or signed out.");
+              }
+              if (activeChannel === "updates" && !isCurrentUserDeveloper) throw new Error("Only developers can post in Updates.");
+              const ref = doc(messagesRef(activeChannel));
+              await writeAlphaTextMessage({ channelId: activeChannel, messageId: ref.id, userId: sessionUserId, text: encodeAlphaGamingPost(post) }, {
+                readCurrentVersion: (channel) => getOrCreateAlphaChannelVersion(channel, sessionUserId),
+                getChannelKey: getAlphaChannelKey,
+                writeEncrypted: (payload) => setDoc(ref, { ...payload, createdAt: serverTimestamp() })
+              });
+            } else {
+              await addMessageWithOptimisticState({ ...post, userId: sessionUserId });
+            }
           } catch (error) {
             setError(error.message || "Could not send gaming post.");
           } finally {

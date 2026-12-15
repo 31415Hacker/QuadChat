@@ -193,6 +193,43 @@ describe("JinxRoom", () => {
     }
   });
 
+  it("keeps an earlier everyone-release alarm when a new match is scheduled", async () => {
+    const room = env.JINX_ROOM.get(env.JINX_ROOM.idFromName(`release-before-match-${crypto.randomUUID()}`));
+    try {
+      await runInDurableObject(room, async (instance, state) => {
+        const now = Date.now();
+        const deadline = now + 2000;
+        await state.storage.put("everyoneJinxedRelease", { deadline, generations: {} });
+        await state.storage.setAlarm(deadline);
+        await instance.processMessageSerial({ messageId: "a", userId: "a", text: "hello", timestamp: now });
+        await instance.processMessageSerial({ messageId: "b", userId: "b", text: "hello", timestamp: now + 100 });
+        expect(await state.storage.getAlarm()).toBe(deadline);
+        await state.storage.deleteAlarm();
+        await state.storage.deleteAll();
+      });
+    } finally {
+      room[Symbol.dispose]?.();
+    }
+  });
+
+  it("reschedules an outstanding everyone-release after an earlier alarm fires", async () => {
+    const room = env.JINX_ROOM.get(env.JINX_ROOM.idFromName(`release-after-alarm-${crypto.randomUUID()}`));
+    try {
+      await runInDurableObject(room, async (instance, state) => {
+        instance.isJinxEnabled = async () => true;
+        const deadline = Date.now() + 30000;
+        await state.storage.put("everyoneJinxedRelease", { deadline, generations: {} });
+        await state.storage.deleteAlarm();
+        await instance.runAlarmSerial();
+        expect(await state.storage.getAlarm()).toBe(deadline);
+        await state.storage.deleteAlarm();
+        await state.storage.deleteAll();
+      });
+    } finally {
+      room[Symbol.dispose]?.();
+    }
+  });
+
   it("clears room jinx generations and cancels its alarm when disabled", async () => {
     const room = env.JINX_ROOM.get(env.JINX_ROOM.idFromName(`disable-${crypto.randomUUID()}`));
     try {

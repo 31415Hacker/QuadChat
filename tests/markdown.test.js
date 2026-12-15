@@ -21,6 +21,21 @@ test("does not format underscores inside words or URLs", () => {
   assert.ok(tokenizeMarkdown(input).every((token) => token.type === "text"));
 });
 
+test("parses fenced blocks without formatting their contents", () => {
+  const input = "Before\n```js\nconst x = `value`;\n// **literal** @alice\n```\nAfter `inline`";
+  const tokens = tokenizeMarkdown(input);
+  assert.equal(tokens.map((token) => token.raw).join(""), input);
+  const block = tokens.find((token) => token.type === "code-block");
+  assert.equal(block.language, "js");
+  assert.equal(block.content, "const x = `value`;\n// **literal** @alice");
+  assert.equal(tokens.filter((token) => token.type === "code").length, 1);
+});
+
+test("leaves an unfinished code fence as text", () => {
+  const input = "```\nunfinished\n";
+  assert.deepEqual(tokenizeMarkdown(input), [{ type: "text", raw: input }]);
+});
+
 test("formatting shortcuts wrap and unwrap the selected text", () => {
   const wrapped = toggleMarkdown("hello world", 6, 11, "**");
   assert.deepEqual(wrapped, { text: "hello **world**", start: 8, end: 13 });

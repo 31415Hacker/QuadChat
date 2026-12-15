@@ -40,6 +40,21 @@ describe("jinx matches", () => {
     expect(state.matches).toHaveLength(1);
     expect(new Set(state.matches[0].users)).toEqual(new Set(["a", "c"]));
   });
+
+  it("retains a valid claim when a matching message arrives out of order", () => {
+    let state = advanceJinx(null, { userId: "a", text: "hello", now: 1000 }).state;
+    state = advanceJinx(state, { userId: "a", text: "jinx", now: 1600 }).state;
+    state = advanceJinx(state, { userId: "b", text: "hello", now: 1500 }).state;
+    expect(state.matches[0].claims).toEqual(["a"]);
+    expect(resolveJinx(advanceJinx(state, { userId: "", text: "", now: 5501 }).completed[0])).toEqual(["b"]);
+  });
+
+  it("does not apply a claim sent before the messages matched", () => {
+    let state = advanceJinx(null, { userId: "a", text: "jinx", now: 1100 }).state;
+    state = advanceJinx(state, { userId: "a", text: "hello", now: 1000 }).state;
+    state = advanceJinx(state, { userId: "b", text: "hello", now: 1500 }).state;
+    expect(state.matches[0].claims).toEqual([]);
+  });
 });
 
 describe("jinx release rules", () => {

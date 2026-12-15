@@ -1,5 +1,6 @@
-// A deliberately small inline Markdown dialect; unrecognized syntax stays text.
-const INLINE = /(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s]+|`[^`\n]+`|\*\*[^*\n]+\*\*|(?<!\w)__[^_\n]+__(?!\w)|\*[^*\n]+\*|(?<!\w)_[^_\n]+_(?!\w)|~~[^~\n]+~~)/g;
+// A deliberately small Markdown dialect; unrecognized syntax stays text.
+const INLINE = /(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s]+|(?<!`)`[^`\n]+`(?!`)|\*\*[^*\n]+\*\*|(?<!\w)__[^_\n]+__(?!\w)|\*[^*\n]+\*|(?<!\w)_[^_\n]+_(?!\w)|~~[^~\n]+~~)/g;
+const FENCED = /^```[ \t]*([A-Za-z0-9_+.-]*)[ \t]*\r?\n([\s\S]*?)^```[ \t]*(?=\r?$)/gm;
 
 export function toggleMarkdown(text, start, end, marker) {
   const length = marker.length;
@@ -17,8 +18,7 @@ export function toggleMarkdown(text, start, end, marker) {
   };
 }
 
-export function tokenizeMarkdown(text) {
-  text = String(text || "");
+function tokenizeInline(text) {
   const tokens = [];
   let last = 0;
   for (const match of text.matchAll(INLINE)) {
@@ -45,5 +45,19 @@ export function tokenizeMarkdown(text) {
     last = match.index + raw.length;
   }
   if (last < text.length) tokens.push({ type: "text", raw: text.slice(last) });
+  return tokens;
+}
+
+export function tokenizeMarkdown(text) {
+  text = String(text || "");
+  const tokens = [];
+  let last = 0;
+  for (const match of text.matchAll(FENCED)) {
+    tokens.push(...tokenizeInline(text.slice(last, match.index)));
+    const content = match[2].replace(/\r?\n$/, "");
+    tokens.push({ type: "code-block", raw: match[0], content, language: match[1] || "" });
+    last = match.index + match[0].length;
+  }
+  tokens.push(...tokenizeInline(text.slice(last)));
   return tokens;
 }

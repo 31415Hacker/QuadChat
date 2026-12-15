@@ -93,7 +93,8 @@ export function renderMessageText(
   });
   return tokenizeMarkdown(String(text)).map((token, index) => {
     if (token.type === "text") return <Fragment key={index}>{renderPlain(token.raw)}</Fragment>;
-    if (token.type === "code") return <code key={index}>{token.content}</code>;
+    if (token.type === "code") return <code className="message-inline-code" key={index}>{token.content}</code>;
+    if (token.type === "code-block") return <pre className="message-code-block" key={index}><code>{token.content}</code></pre>;
     if (token.type === "link") return <a key={index} href={safeUrl(token.url)} target="_blank" rel="noopener noreferrer">{token.content}</a>;
     if (token.type === "bold") return <strong key={index}>{renderPlain(token.content)}</strong>;
     if (token.type === "italic") return <em key={index}>{renderPlain(token.content)}</em>;

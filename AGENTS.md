@@ -7,7 +7,7 @@
 - A deployment workflow succeeding is not sufficient verification for a production fix. Verify the affected behavior end-to-end against the deployed service (for example, make a real WebSocket connection after a Worker deploy) before reporting that it is fixed.
 - Prevent Cloudflare Durable Objects free-tier exhaustion. The current free-tier limit is 13,000 GB-s/day and resets at 00:00 UTC. Long-lived WebSockets must use the Durable Object WebSocket Hibernation API; do not use regular accepted WebSockets or timers/intervals that keep an object resident unless their duration use is explicitly justified and monitored.
 
-Current: 3.0.4-rc.17
+Current: 3.0.0-rc.18
 Rules:
 - Bump patch (last number) by 1 on every non-testing/developing commit
 - Patch can go to any number (1.4.10, 1.4.19, etc.)
@@ -196,6 +196,9 @@ Rules:
 
 # Composer
 
+- Ctrl+/ or Cmd+/ opens the keyboard-shortcuts dialog (`src/components/KeyboardShortcuts.jsx`); keep its list and `README.md` synchronized with the actual handlers.
+- Formatting shortcuts in the composer: Ctrl+B / Cmd+B for bold (`**`), Ctrl+I / Cmd+I for italic (`*`), Ctrl+Shift+X / Cmd+Shift+X for strikethrough (`~~`), and Ctrl+Shift+E / Cmd+Shift+E for inline code (single backticks). They wrap or unwrap the selection; with no selection, the caret is placed between the markers.
+- Multiline code blocks use triple-backtick fences on separate lines, optionally with a language after the opening fence. There is no code-block shortcut; inline-code formatting does not span newlines. Keep `README.md`, `src/components/Composer.jsx`, and `src/utils/markdown.js` in sync when changing formatting.
 - Multiline `<textarea>` (auto-grows to ~4 rows), Enter sends, Shift+Enter newline, `maxLength={500}`.
 - Emoji picker via `@emoji-mart/react` + `@emoji-mart/data`, lazy-loaded (`EmojiPicker.jsx`) so it's a separate ~510 KB chunk fetched only when opened.
 - `@`-mention suggestions: typing `@` with a caret inside a word triggers a dropdown of profile names (deduped, prefix match, max 8). Arrow keys navigate, Enter/Tab accept, Escape closes.

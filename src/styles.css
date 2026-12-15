@@ -989,6 +989,67 @@ button:disabled {
   flex-direction: column;
 }
 
+.server-visibility {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+}
+
+.server-visibility > div {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.server-visibility .toggle-row {
+  flex: 0 1 auto;
+}
+
+.server-visibility .toggle-row input,
+.server-address-option input {
+  accent-color: var(--text-accent);
+  flex: 0 0 auto;
+}
+
+.server-address-list {
+  align-items: stretch;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.server-address-list p {
+  color: var(--text-secondary);
+}
+
+.server-address-option {
+  align-items: flex-start;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.server-address-option input {
+  margin: 2px 0 0;
+}
+
+.server-address-input {
+  background: var(--bg-input);
+  border: 1px solid var(--border-input);
+  border-radius: 8px;
+  box-sizing: border-box;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  min-height: 96px;
+  padding: 10px 12px;
+  resize: vertical;
+  width: 100%;
+}
+
+.server-address-input:focus-visible {
+  outline: 2px solid var(--text-accent);
+  outline-offset: 2px;
+}
+
 .settings-profile-details {
   display: grid;
   gap: 10px;
@@ -2273,11 +2334,37 @@ button.magic-link-url {
   opacity: 0.7;
 }
 
-.message p {
+.message p,
+.message-text-content {
   line-height: 1.55;
   margin: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+.message-inline-code {
+  background: var(--bg-hover-alt);
+  border-radius: 4px;
+  font-size: 0.9em;
+  padding: 0.1em 0.3em;
+}
+
+.message-code-block {
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  box-sizing: border-box;
+  font-size: 0.85em;
+  line-height: 1.5;
+  margin: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 10px 12px;
+  white-space: pre;
+}
+
+.message-code-block code {
+  font-family: ui-monospace, monospace;
 }
 
 .message-read-more {
@@ -2294,6 +2381,103 @@ button.magic-link-url {
 .message-read-more:hover,
 .message-read-more:focus-visible {
   text-decoration: underline;
+}
+
+.shortcuts-dialog {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  box-shadow: var(--shadow-modal);
+  box-sizing: border-box;
+  color: var(--text-primary);
+  max-height: min(80vh, 680px);
+  overflow-y: auto;
+  padding: 22px;
+  width: min(460px, calc(100vw - 32px));
+}
+
+.shortcuts-heading {
+  align-items: flex-start;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+}
+
+.shortcuts-heading h2 {
+  font-size: 1.1rem;
+  margin: 0;
+}
+
+.shortcuts-heading p {
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+  margin: 5px 0 0;
+}
+
+.shortcuts-close {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  display: inline-flex;
+  height: 32px;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0;
+  width: 32px;
+}
+
+.shortcuts-close:hover:not(:disabled) {
+  background: var(--bg-hover);
+  transform: none;
+}
+
+.shortcuts-close:focus-visible {
+  outline: 2px solid var(--text-accent);
+  outline-offset: 2px;
+}
+
+.shortcuts-groups {
+  display: grid;
+  gap: 18px;
+  margin-top: 22px;
+}
+
+.shortcuts-group h3 {
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  margin: 0 0 8px;
+}
+
+.shortcuts-group dl {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.shortcuts-row {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  justify-content: space-between;
+  font-size: 0.85rem;
+}
+
+.shortcuts-row dd {
+  margin: 0;
+}
+
+.shortcuts-row kbd {
+  background: var(--bg-hover);
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  color: var(--text-primary);
+  display: inline-block;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 3px 7px;
 }
 
 .settings-number-row {
@@ -2314,7 +2498,8 @@ button.magic-link-url {
 }
 
 .message-attachments + p,
-.message-attachments + .message-text p {
+.message-attachments + .message-text p,
+.message-attachments + .message-text .message-text-content {
   margin-top: 7px;
 }
 
@@ -3155,7 +3340,7 @@ button.message-document-preview {
 
 .message-audio-wrap {
   max-width: 100%;
-  width: 300px;
+  width: 250px;
 }
 
 .message-audio {
@@ -3171,12 +3356,6 @@ button.message-document-preview {
 
 .message-audio audio {
   display: none;
-}
-
-.message-audio::after {
-  content: "";
-  flex: 1 1 0;
-  min-width: 0;
 }
 
 .message-audio-toggle {
@@ -3216,7 +3395,7 @@ button.message-document-preview {
   border-radius: 0;
   box-shadow: none;
   cursor: pointer;
-  flex: 3 1 0;
+  flex: 1 1 0;
   height: 28px;
   margin: 0;
   min-width: 24px;

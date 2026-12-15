@@ -2234,8 +2234,9 @@ export class JinxRoom extends DurableObject {
       await storage.put(`processed:${messageId}`, true);
       const due = state.matches.map((match) => match.deadline + 1);
       if (pending.length) due.push(now);
-      if (due.length) await storage.setAlarm(Math.min(...due));
       const release = await storage.get("everyoneJinxedRelease");
+      if (release) due.push(release.deadline);
+      if (due.length) await storage.setAlarm(Math.min(...due));
       return { processed: true, ...(release ? { banner: "Everyone jinxed. Unjinxed in 30 seconds." } : {}) };
     });
   }
@@ -2321,8 +2322,11 @@ export class JinxRoom extends DurableObject {
         }
       }
     }
-    if (state.matches.length) {
-      const next = Math.min(...state.matches.map((match) => match.deadline + 1));
+    const nextDue = state.matches.map((match) => match.deadline + 1);
+    const scheduledRelease = await this.ctx.storage.get("everyoneJinxedRelease");
+    if (scheduledRelease) nextDue.push(scheduledRelease.deadline);
+    if (nextDue.length) {
+      const next = Math.min(...nextDue);
       const existing = await this.ctx.storage.getAlarm();
       if (!existing || next < existing) await this.ctx.storage.setAlarm(next);
     }

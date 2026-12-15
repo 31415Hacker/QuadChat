@@ -1,4 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { collection, deleteDoc, doc, onSnapshot, setDoc } from "firebase/firestore";
+import { db } from "../../firebase.js";
 import {
   Ban,
   CornerDownLeft,
@@ -34,6 +36,7 @@ import { readAlphaTextMessage } from "../crypto/alpha-message.js";
 import { decodeAlphaAnnouncement } from "../crypto/alpha-command.js";
 import { decodeAlphaReply, encodeAlphaReply } from "../crypto/alpha-reply.js";
 import { decodeAlphaMediaMessage } from "../crypto/alpha-media-message.js";
+import { decodeAlphaGamingPost, decryptGamingRsvp, encryptGamingRsvp } from "../crypto/alpha-gaming.js";
 import { alphaMediaBlobType, fetchAlphaCiphertext, mediaTypeHeader, openAlphaAttachment, resolveMediaType, validateAlphaAttachment } from "../crypto/alpha-attachments.js";
 import { formatMediaSize, shouldAutoLoadMedia } from "../utils/mediaAutoLoad.js";
 
@@ -211,16 +214,73 @@ function EncryptedAttachment({ attachment, channelId, getChannelKey, keyringGene
   </div>;
 }
 
-function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, profiles, sessionUserId, knownNames, onJumpToMessage, onPreviewFile, onMedia, autoLoadMedia, mediaQuality, mediaLimits }) {
+function EncryptedGamingPost({ post, item, channelId, getChannelKey, keyringGeneration, sessionUserId, activeName, joinGroupCall }) {
+  const [rsvps, setRsvps] = useState({});
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    let revision = 0;
+    setRsvps({});
+    const unsubscribe = onSnapshot(collection(db, "messages", channelId, "messages", item.id, "encrypted-rsvps"), async (snapshot) => {
+      const current = ++revision;
+      const values = await Promise.all(snapshot.docs.map(async (entry) => {
+        try {
+          const envelope = entry.data();
+          if (envelope.keyVersion !== item.encrypted.keyVersion) return null;
+          const key = await getChannelKey(channelId, envelope.keyVersion);
+          return [entry.id, await decryptGamingRsvp(envelope, key, { channelId, messageId: item.id, userId: entry.id })];
+        } catch {
+          return null;
+        }
+      }));
+      if (active && current === revision) setRsvps(Object.fromEntries(values.filter(Boolean)));
+    }, () => { if (active) setError("Could not load encrypted RSVPs."); });
+    return () => { active = false; unsubscribe(); };
+  }, [channelId, item.id, item.encrypted.keyVersion, getChannelKey, keyringGeneration]);
+
+  async function onRsvp(status, customText) {
+    try {
+      setError("");
+      const ref = doc(db, "messages", channelId, "messages", item.id, "encrypted-rsvps", sessionUserId);
+      if (!status) return await deleteDoc(ref);
+      const keyVersion = item.encrypted.keyVersion;
+      const key = await getChannelKey(channelId, keyVersion);
+      const envelope = await encryptGamingRsvp({ name: activeName, status, customText: customText || "" }, key,
+        { channelId, messageId: item.id, userId: sessionUserId, keyVersion });
+      await setDoc(ref, envelope);
+    } catch {
+      setError("Could not save your encrypted RSVP.");
+    }
+  }
+
+  return <>
+    <GameSessionCard data={{ ...post, rsvps }} sessionUserId={sessionUserId} sessionUserName={activeName}
+      onRsvp={onRsvp} onJoinGroupCall={joinGroupCall} />
+    {error ? <span className="message-attachment-error" role="status">{error}</span> : null}
+  </>;
+}
+
+function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, profiles, sessionUserId, activeName, joinGroupCall, knownNames, onJumpToMessage, onPreviewFile, onMedia, onGamingPost, autoLoadMedia, mediaQuality, mediaLimits }) {
   const [text, setText] = useState(null);
   const onMediaRef = useRef(onMedia);
+  const onGamingPostRef = useRef(onGamingPost);
   onMediaRef.current = onMedia;
+  onGamingPostRef.current = onGamingPost;
   useEffect(() => {
     let cancelled = false;
     setText(null);
     onMediaRef.current?.(null);
+    onGamingPostRef.current?.(false);
     readAlphaTextMessage({ channelId, messageId: item.id, userId: item.userId, encrypted: item.encrypted }, { getChannelKey })
       .then((value) => {
+        const gamingPost = decodeAlphaGamingPost(value);
+        if (gamingPost) {
+          if (!cancelled) {
+            setText({ gamingPost });
+            onGamingPostRef.current?.(true);
+          }
+          return;
+        }
         const media = decodeAlphaMediaMessage(value);
         const reply = media?.replyTo ? decodeAlphaReply(encodeAlphaReply("reply", media.replyTo)).replyTo : null;
         if (cancelled) return;
@@ -238,6 +298,9 @@ function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, p
   // A queued message carries the sender's plaintext until the encrypted document
   // is acknowledged, so show it instead of blanking out during decryption.
   const pendingPlaintext = text === null && item.pending && typeof item.text === "string" ? item.text : "";
+  if (text?.gamingPost) return <EncryptedGamingPost post={text.gamingPost} item={item} channelId={channelId}
+    getChannelKey={getChannelKey} keyringGeneration={keyringGeneration} sessionUserId={sessionUserId}
+    activeName={activeName} joinGroupCall={joinGroupCall} />;
   return <>
     {reply ? <div className="reply-card" role="button" tabIndex={0}
       onClick={() => onJumpToMessage(reply)}
@@ -254,12 +317,12 @@ function EncryptedMessage({ item, channelId, getChannelKey, keyringGeneration, p
       channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration} voice={text.voice} duration={text.duration}
       onPreviewFile={onPreviewFile} autoLoadMedia={autoLoadMedia} mediaQuality={mediaQuality} mediaLimits={mediaLimits} />)}
     {text === null && !item.pending ? <div className="message-text"><p>Encrypted message unavailable.</p></div>
-      : text === null && pendingPlaintext ? <div className="message-text"><p>
+      : text === null && pendingPlaintext ? <div className="message-text"><div className="message-text-content">
         {renderMessageText(pendingPlaintext, profiles, false, sessionUserId, null, knownNames)}
-      </p></div>
-      : text !== null && decoded.text ? <div className="message-text"><p>
+      </div></div>
+      : text !== null && decoded.text ? <div className="message-text"><div className="message-text-content">
         {renderMessageText(decoded.text, profiles, decoded.adminCommand, sessionUserId, null, knownNames)}
-      </p></div> : null}
+      </div></div> : null}
   </>;
 }
 
@@ -297,6 +360,7 @@ const MessageItem = memo(function MessageItem({
   const [replyError, setReplyError] = useState(false);
   const [downloadError, setDownloadError] = useState(false);
   const [encryptedAttachments, setEncryptedAttachments] = useState(null);
+  const [encryptedGamingPost, setEncryptedGamingPost] = useState(false);
   const [visibleTextLength, setVisibleTextLength] = useState(MESSAGE_TEXT_CHUNK_SIZE);
   const [revealedMedia, setRevealedMedia] = useState({});
   const reactionPickerRef = useRef(null);
@@ -478,7 +542,8 @@ const MessageItem = memo(function MessageItem({
                   const plaintext = item.encrypted ? await readAlphaTextMessage({ channelId, messageId: item.id,
                     userId: item.userId, encrypted: item.encrypted }, { getChannelKey }) : item.text;
                   const media = decodeAlphaMediaMessage(plaintext);
-                  const value = media ? (media.text || (media.voice ? "Voice message" : "Attachment")) : decodeAlphaReply(plaintext).text;
+                  const gaming = decodeAlphaGamingPost(plaintext);
+                  const value = gaming ? `Gaming post: ${gaming.title}` : media ? (media.text || (media.voice ? "Voice message" : "Attachment")) : decodeAlphaReply(plaintext).text;
                   const decoded = decodeAlphaAnnouncement(value, true);
                   setReplyTo({
                     id: item.id,
@@ -532,6 +597,7 @@ const MessageItem = memo(function MessageItem({
             {(isMine || isCurrentUserAdmin) &&
              (typeof item.text === "string" || Boolean(item.encrypted)) &&
              !item.isFile &&
+             !encryptedGamingPost &&
              item.type !== "game_session_card" ? (
               <button
                 onClick={() => startEditMessage(item)}
@@ -727,7 +793,9 @@ const MessageItem = memo(function MessageItem({
         <EncryptedMessage key={JSON.stringify([channelId, item.id, item.userId, item.encrypted.keyVersion, item.encrypted.iv, item.encrypted.ciphertext, keyringGeneration])}
           item={item} channelId={channelId} getChannelKey={getChannelKey} keyringGeneration={keyringGeneration}
           profiles={profiles} sessionUserId={sessionUserId} knownNames={knownNames} onJumpToMessage={onJumpToMessage}
+          activeName={activeName} joinGroupCall={joinGroupCall}
           onPreviewFile={onPreviewFile} onMedia={setEncryptedAttachments}
+          onGamingPost={setEncryptedGamingPost}
           autoLoadMedia={autoLoadMedia} mediaQuality={mediaQuality} mediaLimits={mediaLimits} />
       ) : item.type === "game_session_card" ? (
         <GameSessionCard data={item} sessionUserId={sessionUserId} sessionUserName={activeName} onRsvp={(status, customText) => handleRsvp(item.id, status, customText)} onJoinGroupCall={joinGroupCall} />
@@ -735,9 +803,9 @@ const MessageItem = memo(function MessageItem({
         <PollCard poll={item} sessionUserId={sessionUserId} onVote={handlePollVote} />
       ) : typeof item.text === "string" && item.text ? (
         <div className="message-text">
-          <p>
+          <div className="message-text-content">
             {renderMessageText(item.text.slice(0, visibleTextLength), profiles, item.adminCommand, sessionUserId, item.targetUserId, knownNames)}
-          </p>
+          </div>
           {item.text.length > visibleTextLength ? (
             <button
               className="message-read-more"

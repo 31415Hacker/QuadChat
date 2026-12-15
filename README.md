@@ -1,0 +1,28 @@
+# QuadChat
+
+## Message formatting shortcuts
+
+In the message composer, select text and use a shortcut to wrap it in formatting.
+Use the same shortcut again to remove the markers. With no selection, the
+shortcut inserts the markers and places the cursor between them.
+
+| Formatting | Windows / Linux | macOS | Syntax |
+| --- | --- | --- | --- |
+| Bold | Ctrl+B | Cmd+B | `**text**` |
+| Italic | Ctrl+I | Cmd+I | `*text*` |
+| Strikethrough | Ctrl+Shift+X | Cmd+Shift+X | `~~text~~` |
+| Inline code | Ctrl+Shift+E | Cmd+Shift+E | `` `text` `` |
+
+For a multiline code block, put triple backticks on their own lines around the
+code. An optional language name may follow the opening backticks. There is no
+keyboard shortcut for code blocks; the inline-code shortcut only formats a
+single line.
+
+````text
+```js
+console.log("Hello, QuadChat!");
+```
+````
+
+Press Enter to send a message or Shift+Enter to insert a newline.
+Press Ctrl+/ (Cmd+/ on macOS) in QuadChat to view the keyboard shortcuts.
