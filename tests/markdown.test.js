@@ -36,6 +36,14 @@ test("leaves an unfinished code fence as text", () => {
   assert.deepEqual(tokenizeMarkdown(input), [{ type: "text", raw: input }]);
 });
 
+test("recognizes short and long language names, including C#", () => {
+  for (const language of ["js", "javascript", "c#", "c++", "python"]) {
+    const [token] = tokenizeMarkdown(`\`\`\`${language}\ncode\n\`\`\``);
+    assert.equal(token.type, "code-block");
+    assert.equal(token.language, language);
+  }
+});
+
 test("formatting shortcuts wrap and unwrap the selected text", () => {
   const wrapped = toggleMarkdown("hello world", 6, 11, "**");
   assert.deepEqual(wrapped, { text: "hello **world**", start: 8, end: 13 });

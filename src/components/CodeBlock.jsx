@@ -1,25 +1,23 @@
 import { useEffect, useState } from "react";
 import { Check, Copy, Download } from "lucide-react";
 
-const LABELS = {
-  js: "JavaScript", javascript: "JavaScript", jsx: "JavaScript",
-  ts: "TypeScript", typescript: "TypeScript", tsx: "TypeScript",
-  py: "Python", python: "Python", sh: "Shell", shell: "Shell", bash: "Bash",
-  html: "HTML", xml: "XML", css: "CSS", json: "JSON"
-};
-
 export default function CodeBlock({ code, language }) {
   const [highlighted, setHighlighted] = useState(null);
+  const [resolvedLanguage, setResolvedLanguage] = useState("");
   const [copyState, setCopyState] = useState("");
-  const label = LABELS[language.toLowerCase()] || language || "Plain text";
+  const label = resolvedLanguage || language || "Plain text";
 
   useEffect(() => {
     let active = true;
     setHighlighted(null);
+    setResolvedLanguage("");
     if (language) {
       import("../utils/codeHighlight.js")
-        .then(({ highlightCode }) => {
-          if (active) setHighlighted(highlightCode(code, language));
+        .then(({ codeLanguageLabel, highlightCode }) => {
+          if (active) {
+            setHighlighted(highlightCode(code, language));
+            setResolvedLanguage(codeLanguageLabel(language));
+          }
         })
         .catch(() => { /* Plain text remains readable if highlighting fails. */ });
     }

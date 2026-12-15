@@ -1,6 +1,6 @@
 // A deliberately small Markdown dialect; unrecognized syntax stays text.
 const INLINE = /(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s]+|(?<!`)`[^`\n]+`(?!`)|\*\*[^*\n]+\*\*|(?<!\w)__[^_\n]+__(?!\w)|\*[^*\n]+\*|(?<!\w)_[^_\n]+_(?!\w)|~~[^~\n]+~~)/g;
-const FENCED = /^```[ \t]*([A-Za-z0-9_+.-]*)[ \t]*\r?\n([\s\S]*?)^```[ \t]*(?=\r?$)/gm;
+const FENCED = /^```[ \t]*([A-Za-z0-9_+.#-]*)[ \t]*\r?\n([\s\S]*?)^```[ \t]*(?=\r?$)/gm;
 
 export function toggleMarkdown(text, start, end, marker) {
   const length = marker.length;

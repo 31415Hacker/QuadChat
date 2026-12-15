@@ -16,7 +16,9 @@ shortcut inserts the markers and places the cursor between them.
 For a multiline code block, put triple backticks on their own lines around the
 code. An optional language name may follow the opening backticks. There is no
 keyboard shortcut for code blocks; the inline-code shortcut only formats a
-single line.
+single line. Highlight.js provides language highlighting for hundreds of
+language names and aliases, such as `js` and `javascript`; unknown languages
+are displayed as plain text.
 
 ````text
 ```js
