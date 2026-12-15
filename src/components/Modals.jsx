@@ -549,7 +549,7 @@ export function GamingPostModal({
     <Dialog
       onClose={() => setShowGamingPost(false)}
       ariaLabel="Create gaming post"
-      className="settings-modal"
+      className="settings-modal gaming-post-modal"
     >
         <header className="settings-header">
           <div>

@@ -1015,6 +1015,27 @@ async function handleCompanionCallAvailability(request, env) {
   }
 }
 
+export async function deliverCompanionAlert(env, userId, event) {
+  const presence = env.PRESENCE.get(env.PRESENCE.idFromName("global-presence"));
+  let browserOnline = false;
+  try {
+    browserOnline = await presence.isUserOnline(userId);
+  } catch (error) {
+    // Prefer a possible duplicate over silently losing an offline alert.
+    console.error("[COMPANION] Browser presence unavailable", error);
+  } finally {
+    presence[Symbol.dispose]?.();
+  }
+  if (browserOnline) return false;
+  const relay = env.COMPANION_RELAY.get(env.COMPANION_RELAY.idFromName(userId));
+  try {
+    await relay.deliver(event);
+  } finally {
+    relay[Symbol.dispose]?.();
+  }
+  return true;
+}
+
 async function handleCompanionNotify(request, env) {
   const corsHeaders = getCorsHeaders(request);
   try {
@@ -1037,8 +1058,7 @@ async function handleCompanionNotify(request, env) {
       const response = await fetch(`https://${account.project_id}-default-rtdb.firebaseio.com/calls/${encodeURIComponent(callKey)}.json`, { headers: { Authorization: `Bearer ${accessToken}` } });
       const call = response.ok ? await response.json() : null;
       if (!call || call.callerId !== senderId || call.calleeId !== targetUserId || call.status !== "calling") return json({ error: "notification_not_authorized" }, 403, corsHeaders);
-      const relay = env.COMPANION_RELAY.get(env.COMPANION_RELAY.idFromName(targetUserId));
-      await relay.deliver({ type: "incoming_call", callKey, createdAt: Date.now() });
+      await deliverCompanionAlert(env, targetUserId, { type: "incoming_call", callKey, createdAt: Date.now() });
       return json({ delivered: true }, 200, corsHeaders);
     }
     if (type !== "message" || typeof channel !== "string" || typeof messageId !== "string" || messageId.length > 256 || !Array.isArray(targetUserIds) || targetUserIds.length < 1 || targetUserIds.length > 100 || targetUserIds.some((userId) => typeof userId !== "string" || userId.length > 256)) {
@@ -1057,10 +1077,7 @@ async function handleCompanionNotify(request, env) {
     const senderName = senderProfile?.fields?.displayName?.stringValue || "Someone";
     const text = message.fields?.text?.stringValue || (message.fields?.attachments?.arrayValue?.values?.length ? "Sent an attachment." : "Sent a message.");
     await Promise.all(recipients.map(async (recipientId) => {
-      const browserOnline = await env.PRESENCE.get(env.PRESENCE.idFromName("global-presence")).isUserOnline(recipientId);
-      if (browserOnline) return;
-      const relay = env.COMPANION_RELAY.get(env.COMPANION_RELAY.idFromName(recipientId));
-      await relay.deliver({ type: "message", channel, senderName, text: text.slice(0, 500), createdAt: Date.now() });
+      await deliverCompanionAlert(env, recipientId, { type: "message", channel, senderName, text: text.slice(0, 500), createdAt: Date.now() });
     }));
     return json({ delivered: true }, 200, corsHeaders);
   } catch {

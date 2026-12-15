@@ -4946,6 +4946,10 @@ export default function App() {
           getChannelKey: (channel, version) => alphaKeyringRef.current.getChannelKey(channel, version),
           writeEncrypted: (payload) => setDoc(ref, { ...payload, createdAt: serverTimestamp() })
         });
+        if (isDmChannelId(activeChannel)) {
+          const targetUserId = dmPartnerId(activeChannel, sessionUserId);
+          if (targetUserId) void notifyPairedMessageDevices(user, activeChannel, ref.id, [targetUserId]);
+        }
       } catch (error) {
         setMessages((prev) => prev.filter((item) => item.id !== ref.id));
         setMessage((current) => current || input);

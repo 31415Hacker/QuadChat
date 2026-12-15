@@ -869,6 +869,14 @@ button:disabled {
   overflow-y: auto;
 }
 
+.gaming-post-modal {
+  box-sizing: border-box;
+  max-height: calc(100dvh - 48px);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .account-session-card {
   border: 1px solid var(--border-color);
   border-radius: 8px;
