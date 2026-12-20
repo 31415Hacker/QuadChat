@@ -743,22 +743,21 @@ fn run_companion_relay() -> Result<(), String> {
 #[derive(Clone, Debug, PartialEq)]
 struct GameActivity { name: &'static str, logo: &'static str, version: Option<String>, detail: Option<String>, server_address: Option<String> }
 
-fn game_version(command: &str) -> Option<String> {
-    command.split(|character: char| !character.is_ascii_digit() && character != '.')
-        .find(|token| token.matches('.').count() >= 1 && token.split('.').all(|part| !part.is_empty() && part.parse::<u16>().is_ok()))
-        .map(str::to_owned)
+fn game_version(arguments: &[String]) -> Option<String> {
+    arguments.windows(2).find(|pair| pair[0] == "--version")
+        .map(|pair| pair[1].trim().chars().take(48).collect::<String>())
+        .filter(|version| !version.is_empty() && !version.starts_with("--"))
 }
 
-fn minecraft_log_directories(command: &str) -> Vec<std::path::PathBuf> {
+fn minecraft_log_directories(arguments: &[String]) -> Vec<std::path::PathBuf> {
     let mut directories = Vec::new();
-    let arguments = command.split_whitespace().collect::<Vec<_>>();
     for (index, argument) in arguments.iter().enumerate() {
-        if *argument == "--gameDir" {
+        if argument == "--gameDir" {
             if let Some(path) = arguments.get(index + 1) { directories.push(std::path::PathBuf::from(path.trim_matches('"'))); }
         }
-        if let Some(start) = argument.find(".minecraft") {
-            let directory = &argument[..start + ".minecraft".len()];
-            if directory.starts_with('/') || directory.starts_with("C:") { directories.push(std::path::PathBuf::from(directory)); }
+        if let Some(start) = argument.to_ascii_lowercase().find(".minecraft") {
+            let directory = argument[..start + ".minecraft".len()].trim_matches('"');
+            if std::path::Path::new(directory).is_absolute() { directories.push(std::path::PathBuf::from(directory)); }
         }
         if let Some(path) = argument.strip_prefix("-Djava.library.path=") {
             let native_path = std::path::Path::new(path);
@@ -769,7 +768,8 @@ fn minecraft_log_directories(command: &str) -> Vec<std::path::PathBuf> {
             }
         }
     }
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) { directories.push(std::path::PathBuf::from(home).join(".minecraft")); }
+    if let Some(appdata) = std::env::var_os("APPDATA") { directories.push(std::path::PathBuf::from(appdata).join(".minecraft")); }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) { directories.push(std::path::PathBuf::from(home).join(".minecraft")); }
     let mut unique = Vec::new();
     for directory in directories {
         if !unique.contains(&directory) { unique.push(directory); }
@@ -852,8 +852,9 @@ fn minecraft_detail_from_log(path: &std::path::Path) -> Option<(String, Option<S
     let mut log = fs::File::open(path.join("logs/latest.log")).ok()?;
     let start = log.metadata().ok()?.len().saturating_sub(64 * 1024);
     log.seek(SeekFrom::Start(start)).ok()?;
-    let mut tail = String::new();
-    log.read_to_string(&mut tail).ok()?;
+    let mut bytes = Vec::new();
+    log.read_to_end(&mut bytes).ok()?;
+    let tail = String::from_utf8_lossy(&bytes);
     for line in tail.lines().rev() {
         if let Some(server) = line.split_once("Connecting to ").map(|(_, value)| value.trim()) {
             // Minecraft's own connection line is "Connecting to host, port".
@@ -867,6 +868,9 @@ fn minecraft_detail_from_log(path: &std::path::Path) -> Option<(String, Option<S
             }
         }
         let lowercase = line.to_ascii_lowercase();
+        if lowercase.contains("lost connection:") || lowercase.contains("disconnecting from server") {
+            return None;
+        }
         if lowercase.contains("starting integrated minecraft server") || lowercase.contains("preparing level") {
             return Some(("Singleplayer".to_owned(), None));
         }
@@ -874,8 +878,32 @@ fn minecraft_detail_from_log(path: &std::path::Path) -> Option<(String, Option<S
     None
 }
 
-fn minecraft_activity_detail(command: &str) -> Option<(String, Option<String>)> {
-    minecraft_log_directories(command).into_iter().find_map(|directory| minecraft_detail_from_log(&directory))
+fn minecraft_activity_detail(arguments: &[String]) -> Option<(String, Option<String>)> {
+    // A readable log belonging to the selected instance is authoritative,
+    // even when it contains no current server; don't fall back to stale logs.
+    minecraft_log_directories(arguments).into_iter()
+        .find(|directory| directory.join("logs/latest.log").is_file())
+        .and_then(|directory| minecraft_detail_from_log(&directory))
+}
+
+#[cfg(test)]
+mod minecraft_presence_tests {
+    use super::*;
+
+    #[test]
+    fn version_comes_from_game_argument_not_library_path() {
+        let args = ["javaw.exe", "-cp", "libraries/example/3.4.5/example.jar", "--version", "1.21.4"]
+            .map(String::from);
+        assert_eq!(game_version(&args).as_deref(), Some("1.21.4"));
+        assert_eq!(game_version(&args[..3]), None);
+    }
+
+    #[test]
+    fn game_directory_preserves_spaces() {
+        let args = ["javaw.exe", "--gameDir", r"C:\Users\My Name\AppData\Roaming\.minecraft"]
+            .map(String::from);
+        assert_eq!(minecraft_log_directories(&args)[0], std::path::PathBuf::from(&args[2]));
+    }
 }
 
 fn detect_game_activity(system: &mut System) -> Option<GameActivity> {
@@ -889,11 +917,12 @@ fn detect_game_activity(system: &mut System) -> Option<GameActivity> {
     );
     for process in system.processes().values() {
         let executable = process.name().to_string_lossy().to_ascii_lowercase();
-        let command = process.cmd().iter().map(|value| value.to_string_lossy()).collect::<Vec<_>>().join(" ");
+        let arguments = process.cmd().iter().map(|value| value.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let command = arguments.join(" ");
         let command_lower = command.to_ascii_lowercase();
         if (executable == "java" || executable == "javaw" || executable == "java.exe" || executable == "javaw.exe") && command_lower.contains("minecraft") {
-            let (detail, server_address) = minecraft_activity_detail(&command).map_or((None, None), |(detail, server_address)| (Some(detail), server_address));
-            return Some(GameActivity { name: "Minecraft Java Edition", logo: "minecraft", version: game_version(&command), detail, server_address });
+            let (detail, server_address) = minecraft_activity_detail(&arguments).map_or((None, None), |(detail, server_address)| (Some(detail), server_address));
+            return Some(GameActivity { name: "Minecraft Java Edition", logo: "minecraft", version: game_version(&arguments), detail, server_address });
         }
         let game = match executable.as_str() {
             "minecraft.windows.exe" => Some(("Minecraft Bedrock Edition", "minecraft")),

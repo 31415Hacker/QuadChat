@@ -6371,6 +6371,91 @@ button.user-avatar--clickable:focus-visible {
   gap: 10px;
   flex-wrap: wrap;
 }
+
+/* Phone navigation keeps the conversation full-width without unmounting it. */
+.mobile-sidebar { display: contents; }
+.mobile-topbar, .mobile-drawer-close, .mobile-drawer-backdrop { display: none; }
+
+@media (max-width: 640px) {
+  .chat-panel { position: relative; }
+  .mobile-topbar {
+    align-items: center;
+    background: var(--bg-sidebar);
+    border-bottom: 1px solid var(--border-color);
+    display: flex;
+    flex-shrink: 0;
+    gap: 10px;
+    padding: max(6px, env(safe-area-inset-top)) 8px 6px;
+  }
+  .mobile-topbar button, .mobile-drawer-close {
+    align-items: center;
+    background: transparent;
+    border: 0;
+    color: var(--text-primary);
+    display: flex;
+    flex: 0 0 44px;
+    height: 44px;
+    justify-content: center;
+    padding: 0;
+    width: 44px;
+  }
+  .mobile-topbar-title { display: grid; flex: 1; min-width: 0; }
+  .mobile-topbar-title span { color: var(--text-secondary); font-size: .7rem; }
+  .mobile-topbar-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chat-header { align-items: center; flex-wrap: nowrap; gap: 4px; padding: 6px 10px; }
+  .chat-title { display: none; }
+  .chat-header-actions { flex-wrap: nowrap; gap: 4px; justify-content: space-between; margin: 0; width: 100%; }
+  .chat-header-actions > button, .chat-header-actions .icon-text-button { min-height: 44px; min-width: 44px; padding: 0 10px; }
+  .chat-header-actions > button[title="Sign out"] { display: none; }
+  .search-panel, .notif-panel { max-width: calc(100vw - 20px); }
+  .mobile-sidebar {
+    background: var(--bg-sidebar);
+    bottom: 0;
+    display: none;
+    position: absolute;
+    top: 0;
+    width: min(320px, 86vw);
+    z-index: 120;
+  }
+  .mobile-sidebar--open { display: flex; flex-direction: column; }
+  .mobile-sidebar--navigation { left: 0; }
+  .mobile-sidebar--people { right: 0; }
+  .mobile-drawer-close { align-self: flex-end; flex-shrink: 0; }
+  .mobile-sidebar .channel-sidebar, .mobile-sidebar .users-sidebar {
+    border: 0;
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+  }
+  .mobile-drawer-backdrop {
+    background: var(--bg-modal-backdrop);
+    border: 0;
+    display: block;
+    inset: 0;
+    padding: 0;
+    position: absolute;
+    z-index: 110;
+  }
+  .chat-body { position: static; }
+  .messages { min-width: 0; }
+  .composer { padding-bottom: env(safe-area-inset-bottom); }
+  .composer-row textarea, .settings-content input, .settings-content textarea, .settings-content select { font-size: 16px; }
+  .settings-page-inner { flex-direction: column; }
+  .settings-page-inner::before { display: none; }
+  .settings-nav {
+    border-bottom: 1px solid var(--border-color);
+    flex-direction: row;
+    max-width: 100%;
+    overflow-x: auto;
+    padding: max(8px, env(safe-area-inset-top)) 56px 8px 8px;
+    position: static;
+    width: 100%;
+  }
+  .settings-nav-item { flex: 0 0 auto; min-height: 44px; }
+  .settings-nav-item.active::before { bottom: 0; height: 3px; left: 10px; right: 10px; top: auto; transform: none; width: auto; }
+  .settings-content { height: auto; padding: 24px 16px max(32px, env(safe-area-inset-bottom)); }
+  .settings-close-btn { right: 8px; top: max(8px, env(safe-area-inset-top)); }
+}
 .image-editor-header { justify-content: space-between; }
 .image-editor-actions { justify-content: flex-end; }
 .image-editor button {

@@ -39,7 +39,7 @@ import {
   where
 } from "firebase/firestore";
 import { onChildAdded, onValue, ref as rtdbRef, set, remove } from "firebase/database";
-import { AlertCircle, AlertTriangle, Pin } from "lucide-react";
+import { AlertCircle, AlertTriangle, Menu, Pin, Users, X } from "lucide-react";
 import { auth, db, rtdb, appCheck } from "../firebase.js";
 import { getToken as getAppCheckToken } from "firebase/app-check";
 import { uploadToCloudinary } from "../cloudinary.js";
@@ -390,6 +390,15 @@ export default function App() {
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [mobileDrawer, setMobileDrawer] = useState(null);
+  useEffect(() => {
+    if (!mobileDrawer) return undefined;
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") setMobileDrawer(null);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [mobileDrawer]);
   const [settingsTab, setSettingsTab] = useState("account");
   const [reduceMotion, setReduceMotion] = useState(() => {
     const stored = localStorage.getItem("quadchat-reduce-motion");
@@ -5447,6 +5456,8 @@ export default function App() {
         />
       ) : (
         <section className={`chat-panel${isSettingsOpen && user ? " chat-panel--hidden" : ""}`} aria-label="QuadChat room">
+          <div className={`mobile-sidebar mobile-sidebar--navigation${mobileDrawer === "navigation" ? " mobile-sidebar--open" : ""}`} id="mobile-navigation">
+          <button className="mobile-drawer-close" type="button" onClick={() => setMobileDrawer(null)} aria-label="Close navigation"><X size={20} /></button>
           {callsView ? (
             <CallsSidebar
               calls={activeCalls}
@@ -5458,8 +5469,8 @@ export default function App() {
               groupCallStatus={groupCallStatus}
               currentCallKey={activeGroupCallKey}
               sessionUserId={sessionUserId}
-              onCreateCall={createAndJoinCallStable}
-              onJoinCall={joinGroupCallStable}
+              onCreateCall={(...args) => createAndJoinCallStable(...args).then((result) => { setMobileDrawer(null); return result; })}
+              onJoinCall={(...args) => joinGroupCallStable(...args).then((result) => { setMobileDrawer(null); return result; })}
               onDeleteCall={handleDeleteCall}
               onInviteCall={setInviteCall}
               onLeaveCall={leaveGroupCall}
@@ -5467,14 +5478,21 @@ export default function App() {
           ) : (
             <ChannelSidebar
               activeChannel={activeChannel}
-              setActiveChannel={setActiveChannel}
+              setActiveChannel={(channel) => { setActiveChannel(channel); setMobileDrawer(null); }}
               dmChannels={dmChannels}
               profiles={profiles}
               sessionUserId={sessionUserId}
-              setShowNewDm={setShowNewDm}
+              setShowNewDm={(show) => { setShowNewDm(show); setMobileDrawer(null); }}
             />
           )}
+          </div>
+          {mobileDrawer ? <button className="mobile-drawer-backdrop" type="button" onClick={() => setMobileDrawer(null)} aria-label="Close sidebar" /> : null}
           <div className="chat-main">
+            <div className="mobile-topbar">
+              <button type="button" onClick={() => setMobileDrawer("navigation")} aria-label={callsView ? "Open calls" : "Open channels"} aria-expanded={mobileDrawer === "navigation"} aria-controls="mobile-navigation"><Menu size={21} /></button>
+              <div className="mobile-topbar-title"><span>{callsView ? "Group calls" : "Conversation"}</span><strong>{callsView ? "Calls" : activeChannelLabel}</strong></div>
+              {!callsView ? <button type="button" onClick={() => setMobileDrawer("people")} aria-label="Open users" aria-expanded={mobileDrawer === "people"} aria-controls="mobile-people"><Users size={21} /></button> : null}
+            </div>
             <ChatHeader
               activeName={activeName}
               showVersionInHeader={showVersionInHeader}
@@ -5721,6 +5739,8 @@ export default function App() {
                 </div>
               )}
               {!callsView ? (
+                <div className={`mobile-sidebar mobile-sidebar--people${mobileDrawer === "people" ? " mobile-sidebar--open" : ""}`} id="mobile-people">
+                <button className="mobile-drawer-close" type="button" onClick={() => setMobileDrawer(null)} aria-label="Close users"><X size={20} /></button>
                 <UsersSidebar
                   profiles={profiles}
                   sessionUserId={sessionUserId}
@@ -5729,8 +5749,8 @@ export default function App() {
                   richPresence={richPresence}
                   companionConnectedUserIds={companionConnectedUserIds}
                   openUserAnalytics={openUserAnalytics}
-                  openDm={openDm}
-                  startCall={startCall}
+                  openDm={(id) => { setMobileDrawer(null); openDm(id); }}
+                  startCall={(...args) => { setMobileDrawer(null); startCall(...args); }}
                   callStatus={callStatus}
                   toggleUserMute={toggleUserMute}
                   toggleVoiceMute={toggleVoiceMute}
@@ -5743,6 +5763,7 @@ export default function App() {
                    deploymentNotice={deploymentNotice}
                    refreshForUpdate={() => window.location.reload()}
                  />
+                </div>
               ) : null}
             </div>
 
