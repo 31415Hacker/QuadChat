@@ -218,15 +218,6 @@ export default function ChatHeader({
           </div>
         ) : null}
         </div>
-        <button
-        className="icon-text-button"
-        type="button"
-        onClick={signOut}
-        title="Sign out"
-      >
-        <LogOut size={18} />
-        <span>Sign out</span>
-        </button>
         <div className="profile-actions">
         <div className="avatar-wrapper">
           <button
