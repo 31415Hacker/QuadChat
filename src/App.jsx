@@ -423,6 +423,7 @@ export default function App() {
   const [settingsBio, setSettingsBio] = useState("");
   const [settingsSchedule, setSettingsSchedule] = useState(createDefaultSchedule);
   const [serverAddressPrivacy, setServerAddressPrivacy] = useState({ enabled: true, mode: "blocklist", addresses: [] });
+  const [afkMinutes, setAfkMinutes] = useState(5);
   const [settingsCurrentPassword, setSettingsCurrentPassword] = useState("");
   const [settingsPassword, setSettingsPassword] = useState("");
   const [settingsPhotoFile, setSettingsPhotoFile] = useState(null);
@@ -628,14 +629,15 @@ export default function App() {
 
   const processedCompanionCommandIdsRef = useRef(new Set());
   useEffect(() => {
-    if (!user) return;
+    if (!user || !areUserSettingsReady) return;
     syncCompanionSoundPreferences(user, {
       messageSound: { kind: dmSoundType, ...(dmSoundType === "custom" ? { customDataUrl: localStorage.getItem("quadchat-dm-sound-custom") || "" } : {}) },
       callSound: { kind: callSoundType, ...(callSoundType === "custom" ? { customDataUrl: localStorage.getItem("quadchat-call-sound-custom") || "" } : {}) },
       messageVolume: messageSoundVolume,
-      ringtoneVolume
+      ringtoneVolume,
+      afkMinutes
     });
-  }, [user, dmSoundType, callSoundType, messageSoundVolume, ringtoneVolume]);
+  }, [user, areUserSettingsReady, dmSoundType, callSoundType, messageSoundVolume, ringtoneVolume, afkMinutes]);
 
   useEffect(() => {
     if (!user || !profileIdsKey) {
@@ -1373,6 +1375,7 @@ export default function App() {
       setGroupSoundsEnabled(preferences.groupSoundsEnabled);
       setMessageSoundVolume(preferences.messageSoundVolume);
       setRingtoneVolume(preferences.ringtoneVolume);
+      setAfkMinutes(preferences.afkMinutes);
       setAutoLoadMedia(preferences.autoLoadMedia);
       setMediaQualityPreference(preferences.mediaQuality);
       setDmSoundType(preferences.messageSound.kind);
@@ -1430,6 +1433,7 @@ export default function App() {
       groupSoundsEnabled,
       messageSoundVolume,
       ringtoneVolume,
+      afkMinutes,
       autoLoadMedia,
       mediaQuality: mediaQualityPreference,
       messageSound: { kind: dmSoundType, customUrl: dmSoundCustomUrl },
@@ -1443,7 +1447,7 @@ export default function App() {
       migrationVersion: USER_SETTINGS_MIGRATION_VERSION,
       updatedAt: serverTimestamp()
     }, { merge: true }).catch((error) => console.warn("[SETTINGS] Could not save user settings:", error));
-  }, [user, areUserSettingsReady, isDarkTheme, reduceMotion, showVersionInHeader, showSidebarClock, showSidebarSeconds, uiScale, notificationsEnabled, noiseMode, dmSoundsEnabled, groupSoundsEnabled, messageSoundVolume, ringtoneVolume, autoLoadMedia, mediaQualityPreference, dmSoundType, callSoundType, dmSoundCustomUrl, callSoundCustomUrl]);
+  }, [user, areUserSettingsReady, isDarkTheme, reduceMotion, showVersionInHeader, showSidebarClock, showSidebarSeconds, uiScale, notificationsEnabled, noiseMode, dmSoundsEnabled, groupSoundsEnabled, messageSoundVolume, ringtoneVolume, afkMinutes, autoLoadMedia, mediaQualityPreference, dmSoundType, callSoundType, dmSoundCustomUrl, callSoundCustomUrl]);
 
   useEffect(() => {
     setDmSoundPreference({ kind: dmSoundType, customUrl: dmSoundCustomUrl, volume: messageSoundVolume });
@@ -5889,6 +5893,8 @@ export default function App() {
            mediaLimits={mediaLimits}
            ringtoneVolume={ringtoneVolume}
            setRingtoneVolume={setRingtoneVolume}
+           afkMinutes={afkMinutes}
+           setAfkMinutes={setAfkMinutes}
            appSettings={appSettings}
            toggleSignup={toggleSignup}
            toggleJinx={toggleJinx}

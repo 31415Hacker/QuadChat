@@ -218,6 +218,8 @@ export default function SettingsPage({
   mediaLimits,
   ringtoneVolume,
   setRingtoneVolume,
+  afkMinutes,
+  setAfkMinutes,
   appSettings,
   toggleSignup,
   toggleJinx,
@@ -795,6 +797,19 @@ export default function SettingsPage({
                 <p className="settings-section-desc">
                   Options for a more accessible experience.
                 </p>
+
+                <section className="settings-section-box">
+                  <div>
+                    <h3>Automatic AFK</h3>
+                    <p>The desktop companion marks you AFK after this much system inactivity. When connected, it checks for changes about every 20 seconds.</p>
+                  </div>
+                  <label>
+                    <span>Mark me AFK after </span>
+                    <select value={afkMinutes} onChange={(event) => setAfkMinutes(Number(event.target.value))}>
+                      {Array.from({ length: 60 }, (_, index) => index + 1).map((minutes) => <option key={minutes} value={minutes}>{minutes} {minutes === 1 ? "minute" : "minutes"}</option>)}
+                    </select>
+                  </label>
+                </section>
 
                 <section className="settings-section-box">
                   <div>

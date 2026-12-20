@@ -6404,9 +6404,9 @@ button.user-avatar--clickable:focus-visible {
   .mobile-topbar-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chat-header { align-items: center; flex-wrap: nowrap; gap: 4px; padding: 6px 10px; }
   .chat-title { display: none; }
-  .chat-header-actions { flex-wrap: nowrap; gap: 0; justify-content: flex-end; margin: 0; width: 100%; }
+  .chat-header-actions { flex-wrap: nowrap; gap: 4px; justify-content: flex-end; margin: 0; width: 100%; }
   .chat-header-actions > button, .chat-header-actions .icon-text-button { min-height: 44px; min-width: 44px; padding: 0 10px; }
-  .composer-row { gap: 0; }
+  .composer-row { gap: 4px; }
   .search-panel, .notif-panel { max-width: calc(100vw - 20px); }
   .mobile-sidebar {
     background: var(--bg-sidebar);

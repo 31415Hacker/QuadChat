@@ -6,7 +6,7 @@ use std::io::Cursor;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -35,7 +35,7 @@ const DEFAULT_AUTHORIZE_URL: &str = "https://quad-chat.com/companion-authorize.h
 const KEYRING_SERVICE: &str = "QuadChat Local OAuth Test";
 const KEYRING_ACCOUNT: &str = "local-device-token";
 const RICH_PRESENCE_INTERVAL: Duration = Duration::from_secs(20);
-const AFK_AFTER: Duration = Duration::from_secs(10 * 60);
+static AFK_AFTER_SECONDS: AtomicU64 = AtomicU64::new(5 * 60);
 const COMPANION_RELEASE_API: &str = "https://api.github.com/repos/31415Hacker/QuadChat/releases/tags/background-service-latest";
 const COMPANION_BUILD_API: &str = "https://api.github.com/repos/31415Hacker/QuadChat/actions/workflows/build-background-service.yml/runs?branch=main&per_page=1";
 
@@ -484,6 +484,7 @@ struct SoundPreferences {
     #[serde(rename = "callSound")] call_sound: Option<SoundSelection>,
     #[serde(rename = "messageVolume")] message_volume: Option<f32>,
     #[serde(rename = "ringtoneVolume")] ringtone_volume: Option<f32>,
+    #[serde(rename = "afkMinutes")] afk_minutes: Option<u64>,
 }
 
 struct SoundPlayer {
@@ -513,6 +514,7 @@ impl SoundPlayer {
         }
     }
     fn apply_preferences(&mut self, preferences: SoundPreferences) {
+        if let Some(minutes) = preferences.afk_minutes.filter(|value| (1..=60).contains(value)) { AFK_AFTER_SECONDS.store(minutes * 60, Ordering::Relaxed); }
         if let Some(selection) = preferences.message_sound { self.message_audio = Self::audio_for(&selection.kind, selection.custom_data_url.as_deref(), include_bytes!("../../public/sounds/android-sound-effect-meme_tcbuori.mp3"), false); }
         if let Some(selection) = preferences.call_sound { self.ringtone_audio = Self::audio_for(&selection.kind, selection.custom_data_url.as_deref(), include_bytes!("../../public/sounds/normal-average-ringtone.mp3"), true); }
         if let Some(volume) = preferences.message_volume.filter(|value| (0.0..=1.0).contains(value)) { self.message_volume = volume; }
@@ -994,7 +996,7 @@ fn system_idle_duration() -> Option<Duration> {
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 fn system_idle_duration() -> Option<Duration> { None }
 
-fn system_is_afk() -> bool { system_idle_duration().is_some_and(|idle| idle >= AFK_AFTER) }
+fn system_is_afk() -> bool { system_idle_duration().is_some_and(|idle| idle >= Duration::from_secs(AFK_AFTER_SECONDS.load(Ordering::Relaxed))) }
 
 fn report_afk(credential: &credentials::DeviceCredential, afk: bool) -> Result<(), String> {
     let response = reqwest::blocking::Client::new()

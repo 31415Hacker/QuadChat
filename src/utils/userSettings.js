@@ -1,4 +1,5 @@
 import { DEFAULT_NOISE_MODE, normalizeNoiseMode } from "./noiseSuppression.js";
+import { DEFAULT_AFK_MINUTES, normalizeAfkMinutes } from "./afkSettings.js";
 
 export const USER_SETTINGS_MIGRATION_VERSION = 1;
 
@@ -32,6 +33,7 @@ export function readLegacyUserSettings() {
     groupSoundsEnabled: localStorage.getItem("quadchat-group-sound-enabled") === "true",
     messageSoundVolume: number(storedMessageVolume, 0.2, 0, 1),
     ringtoneVolume: number(storedRingtoneVolume, 0.2, 0, 1),
+    afkMinutes: DEFAULT_AFK_MINUTES,
     autoLoadMedia: localStorage.getItem("quadchat-auto-load-media") !== "false",
     mediaQuality: ["low", "mid", "high"].includes(localStorage.getItem("quadchat-media-quality"))
       ? localStorage.getItem("quadchat-media-quality")
@@ -56,6 +58,7 @@ export function normalizeUserSettings(value = {}) {
     groupSoundsEnabled: boolean(value.groupSoundsEnabled, false),
     messageSoundVolume: number(value.messageSoundVolume, 0.2, 0, 1),
     ringtoneVolume: number(value.ringtoneVolume, 0.2, 0, 1),
+    afkMinutes: normalizeAfkMinutes(value.afkMinutes),
     autoLoadMedia: boolean(value.autoLoadMedia, true),
     mediaQuality: ["auto", "low", "mid", "high"].includes(value.mediaQuality) ? value.mediaQuality : "auto",
     messageSound: { kind: sound(value.messageSound?.kind, "discord"), customUrl: typeof value.messageSound?.customUrl === "string" ? value.messageSound.customUrl : fallback.messageSound.customUrl },
