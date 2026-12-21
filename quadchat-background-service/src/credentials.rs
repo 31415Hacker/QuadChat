@@ -3,6 +3,7 @@ use keyring::Entry;
 const SERVICE: &str = "QuadChat Companion";
 const ACCOUNT: &str = "device-credential";
 const RICH_PRESENCE_ACCOUNT: &str = "rich-presence-enabled";
+const NOTIFIED_UPDATE_ACCOUNT: &str = "notified-companion-update";
 const DEFAULT_WORKER_URL: &str = "https://quadchat-worker.ariqipraditya.workers.dev";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,6 +21,20 @@ fn entry() -> Result<Entry, String> {
 
 fn rich_presence_entry() -> Result<Entry, String> {
     Entry::new(SERVICE, RICH_PRESENCE_ACCOUNT).map_err(|error| error.to_string())
+}
+
+pub fn notified_update() -> Result<Option<String>, String> {
+    let entry = Entry::new(SERVICE, NOTIFIED_UPDATE_ACCOUNT).map_err(|error| error.to_string())?;
+    match entry.get_password() {
+        Ok(version) => Ok(Some(version)),
+        Err(error) if is_missing_credential(&error) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub fn set_notified_update(version: &str) -> Result<(), String> {
+    Entry::new(SERVICE, NOTIFIED_UPDATE_ACCOUNT).map_err(|error| error.to_string())?
+        .set_password(version).map_err(|error| error.to_string())
 }
 
 fn is_missing_credential(error: &keyring::Error) -> bool {

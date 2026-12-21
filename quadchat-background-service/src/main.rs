@@ -38,6 +38,7 @@ const RICH_PRESENCE_INTERVAL: Duration = Duration::from_secs(20);
 static AFK_AFTER_SECONDS: AtomicU64 = AtomicU64::new(5 * 60);
 const COMPANION_RELEASE_API: &str = "https://api.github.com/repos/31415Hacker/QuadChat/releases/tags/background-service-latest";
 const COMPANION_BUILD_API: &str = "https://api.github.com/repos/31415Hacker/QuadChat/actions/workflows/build-background-service.yml/runs?branch=main&per_page=1";
+const COMPANION_UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone)]
 struct PendingAuthorization {
@@ -701,6 +702,7 @@ fn run_companion_relay() -> Result<(), String> {
     let mut sound_player = SoundPlayer::new();
     start_gaming_overlay_hotkey();
     start_rich_presence_reporter(credential.clone());
+    start_companion_update_notifier();
     loop {
         match connect(relay_url.as_str()) {
             Ok((mut socket, _)) => {
@@ -1290,6 +1292,59 @@ fn is_newer_version(available: &str, installed: &str) -> bool {
     available > installed
 }
 
+fn release_version(release: &GitHubRelease) -> Option<&str> {
+    release.name.as_deref()?.split_whitespace()
+        .find_map(|word| parse_version(word).map(|_| word.trim_start_matches('v')))
+}
+
+fn should_notify_companion_update(available: &str, installed: &str, notified: Option<&str>) -> bool {
+    is_newer_version(available, installed)
+        && notified.is_none_or(|previous| is_newer_version(available, previous))
+}
+
+fn start_companion_update_notifier() {
+    thread::spawn(|| {
+        let client = match reqwest::blocking::Client::builder()
+            .user_agent("QuadChat-Companion-Updater")
+            .timeout(Duration::from_secs(15))
+            .build() {
+                Ok(client) => client,
+                Err(error) => { eprintln!("[UPDATE] Could not start update checks: {error}"); return; }
+            };
+        let mut notified = credentials::notified_update().ok().flatten();
+        loop {
+            let result = client.get(COMPANION_RELEASE_API).send()
+                .and_then(|response| response.error_for_status())
+                .and_then(|response| response.json::<GitHubRelease>());
+            match result {
+                Ok(release) => {
+                    if let Some(version) = release_version(&release) {
+                        let installer_available = companion_installer_asset_name().ok()
+                            .is_some_and(|name| release.assets.iter().any(|asset| asset.name == name));
+                        if installer_available && should_notify_companion_update(version, env!("CARGO_PKG_VERSION"), notified.as_deref()) {
+                            let mut notification = notify_rust::Notification::new();
+                            notification.summary("QuadChat Companion update available")
+                                .body(&format!("Version {version} is available. Open QuadChat Companion and select Check for updates."))
+                                .appname("QuadChat Service");
+                            match notification.show() {
+                                Ok(_) => {
+                                    notified = Some(version.to_owned());
+                                    if let Err(error) = credentials::set_notified_update(version) {
+                                        eprintln!("[UPDATE] Could not remember notification: {error}");
+                                    }
+                                }
+                                Err(error) => eprintln!("[UPDATE] Native notification failed: {error}"),
+                            }
+                        }
+                    }
+                }
+                Err(error) => eprintln!("[UPDATE] Companion update check failed: {error}"),
+            }
+            thread::sleep(COMPANION_UPDATE_CHECK_INTERVAL);
+        }
+    });
+}
+
 fn companion_installer_asset_name() -> Result<&'static str, String> {
     #[cfg(target_os = "windows")]
     { Ok("quadchat-background-service-windows-x64-setup.exe") }
@@ -1344,7 +1399,7 @@ fn check_for_companion_update(sender: &mpsc::Sender<GuiTaskEvent>) -> Result<Str
     let response = client.get(COMPANION_RELEASE_API).send().map_err(|error| format!("Could not check for updates: {error}"))?;
     if !response.status().is_success() { return Err(format!("Could not check for updates ({})", response.status())); }
     let release: GitHubRelease = response.json().map_err(|error| format!("Could not read update details: {error}"))?;
-    let available = release.name.as_deref().and_then(|name| name.split_whitespace().find_map(|word| parse_version(word).map(|_| word.trim_start_matches('v')))).ok_or_else(|| "The update release does not include a version.".to_owned())?;
+    let available = release_version(&release).ok_or_else(|| "The update release does not include a version.".to_owned())?;
     let installed = env!("CARGO_PKG_VERSION");
     if !is_newer_version(available, installed) { return Ok("This app is at the latest version.".to_owned()); }
     let asset_name = companion_installer_asset_name()?;
@@ -1517,6 +1572,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_notifications_only_fire_for_newer_unannounced_versions() {
+        assert!(should_notify_companion_update("1.5.25", "1.5.24", None));
+        assert!(!should_notify_companion_update("1.5.24", "1.5.24", None));
+        assert!(!should_notify_companion_update("1.5.25", "1.5.24", Some("1.5.25")));
+        assert!(should_notify_companion_update("1.5.26", "1.5.24", Some("1.5.25")));
+        assert!(!should_notify_companion_update("invalid", "1.5.24", None));
+    }
 
     #[test]
     fn pkce_s256_matches_rfc_7636_example() {
