@@ -180,6 +180,53 @@ async function commitFirestoreWrites(account, writes) {
   }
 }
 
+// Delete only versions written before the offline deadline. Both databases use
+// conditional deletes so a reconnect or another tab cannot lose a newer status.
+export async function clearOfflineTyping(account, userId, cutoff) {
+  const token = await getAccessToken(account);
+  const headers = { Authorization: `Bearer ${token}` };
+  const base = `${FIRESTORE_BASE}/${databasePath(account)}/documents`;
+  const query = await fetch(`${base}:runQuery`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ structuredQuery: {
+      from: [{ collectionId: "dms" }],
+      where: { fieldFilter: { field: { fieldPath: "participants" }, op: "ARRAY_CONTAINS", value: { stringValue: userId } } }
+    } })
+  });
+  if (!query.ok) throw new Error(`DM typing query failed: ${query.status}`);
+  for (const { document } of await query.json()) {
+    if (!document?.name) continue;
+    const name = `${document.name}/typing/${encodeURIComponent(userId)}`;
+    const response = await fetch(`${FIRESTORE_BASE}/${name}`, { headers });
+    if (response.status === 404) continue;
+    if (!response.ok) throw new Error(`DM typing read failed: ${response.status}`);
+    const typing = await response.json();
+    const updatedAt = Date.parse(typing.updateTime);
+    if (!Number.isFinite(updatedAt) || updatedAt > cutoff) continue;
+    try {
+      await commitFirestoreWrites(account, [{ delete: typing.name, currentDocument: { updateTime: typing.updateTime } }]);
+    } catch (error) {
+      if (error.status !== 409 && error.status !== 412 && error.firestoreStatus !== "FAILED_PRECONDITION") throw error;
+    }
+  }
+
+  const rtdb = `https://${account.project_id}-default-rtdb.firebaseio.com/typing`;
+  const channels = await fetch(`${rtdb}.json?shallow=true`, { headers });
+  if (!channels.ok) throw new Error(`Channel typing query failed: ${channels.status}`);
+  for (const channel of Object.keys((await channels.json()) || {})) {
+    const url = `${rtdb}/${encodeURIComponent(channel)}/${encodeURIComponent(userId)}.json`;
+    const response = await fetch(url, { headers: { ...headers, "X-Firebase-ETag": "true" } });
+    if (!response.ok) throw new Error(`Channel typing read failed: ${response.status}`);
+    const status = await response.json();
+    if (!status || !Number.isFinite(status.timestamp) || status.timestamp > cutoff) continue;
+    const etag = response.headers.get("ETag");
+    if (!etag) throw new Error("Channel typing read missing ETag");
+    const deletion = await fetch(url, { method: "DELETE", headers: { ...headers, "if-match": etag } });
+    if (!deletion.ok && deletion.status !== 412) throw new Error(`Channel typing delete failed: ${deletion.status}`);
+  }
+}
+
 async function clearUnregisteredJinxMutes(account) {
   const token = await getAccessToken(account);
   const base = `${FIRESTORE_BASE}/${databasePath(account)}/documents`;
@@ -2791,6 +2838,11 @@ export class PresenceServer extends DurableObject {
         if (!this.isConnected(userId)) {
           this.writeLastOnline(userId);
           this.broadcast({ type: "presence", userId, status: "offline" });
+          try {
+            await clearOfflineTyping(parseServiceAccount(this.env.FIREBASE_SERVICE_ACCOUNT_KEY), userId, deadline);
+          } catch (error) {
+            console.error(`Failed to clear typing for ${userId}:`, error);
+          }
         }
       }
     }
