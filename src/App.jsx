@@ -4304,7 +4304,10 @@ export default function App() {
       await writeAlphaTextMessage({ channelId: channel, messageId: ref.id, userId: uid, text: content }, {
         readCurrentVersion: async () => version,
         getChannelKey: async () => key,
-        writeEncrypted: (payload) => setDoc(ref, { ...payload, createdAt: serverTimestamp() })
+        writeEncrypted: ({ encrypted }) => requestWorkerMessage({
+          url: richPresenceApiUrl("/messages"), user,
+          payload: { action: "encryptedMediaCreate", channel, messageId: ref.id, encrypted }
+        })
       });
     } catch (error) {
       setMessages((prev) => prev.filter((item) => item.id !== ref.id));
@@ -4835,35 +4838,55 @@ export default function App() {
         setIsSending(true);
         setError("");
         try {
-          const ref = doc(messagesRef(activeChannel), editingMessage.id);
-          await writeAlphaTextMessage({
-            channelId: activeChannel, messageId: editingMessage.id, userId: editingMessage.userId,
-            text: editingMessage.media ? encodeAlphaMediaMessage({ ...editingMessage.media, text }) :
-              editingMessage.replyTo ? encodeAlphaReply(text, editingMessage.replyTo) :
-              editingMessage.adminAnnouncement ? encodeAlphaAnnouncement(text) : text
-          }, {
-            readCurrentVersion: async (channel) => {
-              const snapshot = await getDocFromServer(doc(db, "crypto-channel-keys", channel));
-              if (!snapshot.exists() || snapshot.data().channelId !== channel) throw new Error("Channel key unavailable.");
-              return snapshot.data().currentVersion;
-            },
-            getChannelKey: getAlphaChannelKey,
-            writeEncrypted: async ({ encrypted }) => runTransaction(db, async (transaction) => {
-              const snapshot = await transaction.get(ref);
-              const current = snapshot.data();
-              const original = editingMessage.encrypted;
-              if (!snapshot.exists() || current?.userId !== editingMessage.userId ||
-                  current?.encrypted?.iv !== original.iv || current?.encrypted?.ciphertext !== original.ciphertext ||
-                  current?.encrypted?.keyVersion !== original.keyVersion) {
-                throw new Error("Message changed while editing.");
+          if (!editingMessage.media && !editingMessage.adminAnnouncement) {
+            await requestWorkerMessage({
+              url: richPresenceApiUrl("/messages"), user,
+              payload: {
+                action: "encryptedEdit", channel: activeChannel, messageId: editingMessage.id, text,
+                expected: editingMessage.encrypted,
+                ...(editingMessage.replyTo ? { replyTo: decodeAlphaReply(encodeAlphaReply(text, editingMessage.replyTo)).replyTo } : {})
               }
-              transaction.update(ref, { encrypted, edited: true, editedAt: serverTimestamp() });
-            })
-          });
+            });
+          } else {
+            const ref = doc(messagesRef(activeChannel), editingMessage.id);
+            await writeAlphaTextMessage({
+              channelId: activeChannel, messageId: editingMessage.id, userId: editingMessage.userId,
+              text: editingMessage.media ? encodeAlphaMediaMessage({ ...editingMessage.media, text }) :
+                editingMessage.replyTo ? encodeAlphaReply(text, editingMessage.replyTo) :
+                editingMessage.adminAnnouncement ? encodeAlphaAnnouncement(text) : text
+            }, {
+              readCurrentVersion: async (channel) => {
+                const snapshot = await getDocFromServer(doc(db, "crypto-channel-keys", channel));
+                if (!snapshot.exists() || snapshot.data().channelId !== channel) throw new Error("Channel key unavailable.");
+                return snapshot.data().currentVersion;
+              },
+              getChannelKey: getAlphaChannelKey,
+              writeEncrypted: async ({ encrypted }) => editingMessage.media
+                ? requestWorkerMessage({
+                  url: richPresenceApiUrl("/messages"), user,
+                  payload: {
+                    action: "encryptedMediaEdit", channel: activeChannel, messageId: editingMessage.id,
+                    encrypted, expected: editingMessage.encrypted
+                  }
+                })
+                : runTransaction(db, async (transaction) => {
+                  const snapshot = await transaction.get(ref);
+                  const current = snapshot.data();
+                  const original = editingMessage.encrypted;
+                  if (!snapshot.exists() || current?.userId !== editingMessage.userId ||
+                      current?.encrypted?.iv !== original.iv || current?.encrypted?.ciphertext !== original.ciphertext ||
+                      current?.encrypted?.keyVersion !== original.keyVersion) {
+                    throw new Error("Message changed while editing.");
+                  }
+                  transaction.update(ref, { encrypted, edited: true, editedAt: serverTimestamp() });
+                })
+            });
+          }
           setEditingMessage(null);
           setMessage("");
-        } catch {
-          setError("Could not save the encrypted edit. The message may have changed or your keys may be unavailable.");
+        } catch (error) {
+          setError(error?.status === 403 ? "The edit was blocked or you no longer have permission to edit it."
+            : "Could not save the encrypted edit. The message may have changed or the message service may be unavailable.");
         } finally {
           setIsSending(false);
         }
@@ -4954,11 +4977,22 @@ export default function App() {
         actionCompleted = command.actionCompleted;
         const text = queuedReply ? encodeAlphaReply(command.text, queuedReply) :
           actionCompleted ? encodeAlphaAnnouncement(command.text) : command.text;
-        await writeAlphaTextMessage({ channelId: activeChannel, messageId: ref.id, userId: sessionUserId, text }, {
-          readCurrentVersion: (channel) => getOrCreateAlphaChannelVersion(channel, sessionUserId),
-          getChannelKey: (channel, version) => alphaKeyringRef.current.getChannelKey(channel, version),
-          writeEncrypted: (payload) => setDoc(ref, { ...payload, createdAt: serverTimestamp() })
-        });
+        if (actionCompleted) {
+          await writeAlphaTextMessage({ channelId: activeChannel, messageId: ref.id, userId: sessionUserId, text }, {
+            readCurrentVersion: (channel) => getOrCreateAlphaChannelVersion(channel, sessionUserId),
+            getChannelKey: (channel, version) => alphaKeyringRef.current.getChannelKey(channel, version),
+            writeEncrypted: (payload) => setDoc(ref, { ...payload, createdAt: serverTimestamp() })
+          });
+        } else {
+          await getOrCreateAlphaChannelVersion(activeChannel, sessionUserId);
+          await requestWorkerMessage({
+            url: richPresenceApiUrl("/messages"), user,
+            payload: {
+              action: "encryptedCreate", channel: activeChannel, messageId: ref.id, text: command.text,
+              ...(queuedReply ? { replyTo: decodeAlphaReply(encodeAlphaReply(command.text, queuedReply)).replyTo } : {})
+            }
+          });
+        }
         if (isDmChannelId(activeChannel)) {
           const targetUserId = dmPartnerId(activeChannel, sessionUserId);
           if (targetUserId) void notifyPairedMessageDevices(user, activeChannel, ref.id, [targetUserId]);
@@ -4972,6 +5006,8 @@ export default function App() {
           ? "The command completed, but its encrypted announcement could not be sent. Check the result before retrying."
           : isAlphaCommand(input)
           ? "The command could not be completed. Some changes may have applied; check the result before retrying."
+          : error?.status === 403
+          ? "The message was blocked or you no longer have permission to send it."
           : error?.status === 429
           ? "Too many encryption requests. Wait a minute, then try again. Your message was not sent as plaintext."
           : import.meta.env.VITE_ALPHA_CRYPTO_RECOVERY === "true"
@@ -5223,16 +5259,32 @@ export default function App() {
     }
   }
 
-  async function toggleUserMute(profile) {
+  async function sendModerationAnnouncement({ notificationText, command, targetName, targetUserId }) {
     if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") {
-      setError("Moderation messages are unavailable in encrypted alpha mode.");
+      const ref = doc(messagesRef(activeChannel));
+      await writeAlphaTextMessage({
+        channelId: activeChannel, messageId: ref.id, userId: sessionUserId,
+        text: encodeAlphaAnnouncement(notificationText)
+      }, {
+        readCurrentVersion: (channel) => getOrCreateAlphaChannelVersion(channel, sessionUserId),
+        getChannelKey: (channel, version) => alphaKeyringRef.current.getChannelKey(channel, version),
+        writeEncrypted: (payload) => setDoc(ref, { ...payload, createdAt: serverTimestamp() })
+      });
       return;
     }
+    await addDoc(messagesRef(activeChannel), {
+      text: notificationText, adminCommand: true, command, commandTarget: targetName,
+      notificationText, targetUserId, userId: sessionUserId, createdAt: serverTimestamp()
+    });
+  }
+
+  async function toggleUserMute(profile) {
     if (!isCurrentUserAdmin || !profile) return;
 
     const targetName = getProfileName(profile, profile.email || "");
     const isMuted = isProfileMuted(profile);
 
+    let muteChanged = false;
     try {
       if (isMuted) {
         await setDoc(
@@ -5258,34 +5310,27 @@ export default function App() {
         );
       }
 
+      muteChanged = true;
       const notificationText = isMuted
         ? `🔇 @${targetName} was unmuted`
         : `🔇 @${targetName} was muted`;
 
-      await addDoc(messagesRef(activeChannel), {
-        text: notificationText,
-        adminCommand: true,
-        command: isMuted ? "?unmute" : "?mute",
-        commandTarget: targetName,
-        notificationText,
-        targetUserId: profile.id,
-        userId: sessionUserId,
-        createdAt: serverTimestamp()
+      await sendModerationAnnouncement({
+        notificationText, command: isMuted ? "?unmute" : "?mute", targetName, targetUserId: profile.id
       });
+      setError("");
     } catch (firebaseError) {
       console.error("toggleUserMute failed:", firebaseError);
+      setError(muteChanged ? "Mute updated, but the announcement could not be sent." : "Could not update the mute. Please try again.");
     }
   }
 
   async function toggleVoiceMute(profile) {
-    if (import.meta.env.VITE_ALPHA_MESSAGE_ENCRYPTION === "true") {
-      setError("Moderation messages are unavailable in encrypted alpha mode.");
-      return;
-    }
     if (!isCurrentUserAdmin || !profile || profile.isAdmin || isAdminEmail(profile.email)) return;
 
     const targetName = getProfileName(profile, profile.email || "");
     const voiceMuted = isProfileVoiceMuted(profile);
+    let muteChanged = false;
     try {
       await setDoc(
         doc(db, "users", profile.id),
@@ -5297,21 +5342,17 @@ export default function App() {
         },
         { merge: true }
       );
+      muteChanged = true;
       const notificationText = voiceMuted
         ? `🎙️ @${targetName} was unmuted in voice chat`
         : `🎙️ @${targetName} was muted in voice chat`;
-      await addDoc(messagesRef(activeChannel), {
-        text: notificationText,
-        adminCommand: true,
-        command: "?mute-v",
-        commandTarget: targetName,
-        notificationText,
-        targetUserId: profile.id,
-        userId: sessionUserId,
-        createdAt: serverTimestamp()
+      await sendModerationAnnouncement({
+        notificationText, command: "?mute-v", targetName, targetUserId: profile.id
       });
+      setError("");
     } catch (firebaseError) {
       console.error("toggleVoiceMute failed:", firebaseError);
+      setError(muteChanged ? "Voice mute updated, but the announcement could not be sent." : "Could not update the voice mute. Please try again.");
     }
   }
 

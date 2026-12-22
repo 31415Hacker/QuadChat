@@ -18,14 +18,20 @@ test("Worker success does not fall back", async () => {
   assert.equal(writes, 0);
 });
 
-test("transient failures check server before fallback", async () => {
+test("transient failures never fall back", async () => {
   const calls = [];
-  assert.equal(await createMessageWithFallback({
+  await assert.rejects(createMessageWithFallback({
     attemptWorker: async () => { throw workerRequestError(503); },
     readExisting: async () => { calls.push("check"); return null; },
+    matchesExisting: () => false,
     fallback: async () => calls.push("fallback")
-  }), "fallback");
-  assert.deepEqual(calls, ["check", "fallback"]);
+  }), (error) => error.status === 503);
+  assert.deepEqual(calls, ["check"]);
+  await assert.rejects(mutateMessageWithFallback(
+    async () => { throw workerRequestError(503); },
+    async () => calls.push("fallback")
+  ), (error) => error.status === 503);
+  assert.deepEqual(calls, ["check"]);
 });
 
 test("timeout checks first and avoids a duplicate when already committed", async () => {
@@ -40,14 +46,15 @@ test("timeout checks first and avoids a duplicate when already committed", async
   assert.equal(writes, 0);
 });
 
-test("reconciles Worker commit racing the fallback", async () => {
-  let reads = 0;
-  assert.equal(await createMessageWithFallback({
+test("does not write directly after a network failure", async () => {
+  let writes = 0;
+  await assert.rejects(createMessageWithFallback({
     attemptWorker: async () => { throw new TypeError("network"); },
-    readExisting: async () => ++reads === 1 ? null : { userId: "alice" },
+    readExisting: async () => null,
     matchesExisting: (value) => value.userId === "alice",
-    fallback: async () => { throw new Error("already exists"); }
-  }), "worker");
+    fallback: async () => { writes++; }
+  }), /network/);
+  assert.equal(writes, 0);
 });
 
 test("authorization and other non-transient rejections never fall back", async () => {
@@ -63,13 +70,13 @@ test("authorization and other non-transient rejections never fall back", async (
   }
 });
 
-test("unsupported admin commands and purge bypass Worker", async () => {
+test("unsupported operations do not bypass Worker", async () => {
   for (const operation of ["admin command", "purge"]) {
     let calls = 0;
-    assert.equal(await createMessageWithFallback({
+    await assert.rejects(createMessageWithFallback({
       supported: false, attemptWorker: async () => { calls++; },
-      fallback: async () => {}
-    }), "fallback", operation);
+      fallback: async () => { calls++; }
+    }), /unavailable/, operation);
     assert.equal(calls, 0);
   }
 });
@@ -79,6 +86,7 @@ test("server-read failure never falls back blindly", async () => {
   await assert.rejects(createMessageWithFallback({
     attemptWorker: async () => { throw new TypeError("offline"); },
     readExisting: async () => { throw new Error("server unavailable"); },
+    matchesExisting: () => false,
     fallback: async () => { writes++; }
   }), /server unavailable/);
   assert.equal(writes, 0);
@@ -92,4 +100,14 @@ test("HTTP errors preserve status, including 401 and 403", async () => {
       fetchImpl: async () => new Response(JSON.stringify({ error: "denied" }), { status })
     }), (error) => error.status === status);
   }
+});
+
+test("message requests require HTTPS before obtaining credentials", async () => {
+  let requestedToken = false;
+  await assert.rejects(requestWorkerMessage({
+    url: "http://worker.example/messages",
+    user: { getIdToken: async () => { requestedToken = true; return "token"; } },
+    payload: { messageId: "test" }
+  }), /secure message service/);
+  assert.equal(requestedToken, false);
 });

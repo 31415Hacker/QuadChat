@@ -10,6 +10,10 @@ export const MEGABYTE = 1024 * 1024;
 // accounts for that separately (MAX_ENCRYPTED_BYTES).
 export const MAX_UPLOAD_MB = 100;
 export const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * MEGABYTE;
+// Cloudinary requires non-final upload chunks larger than 5 MB. Keeping each
+// request below Cloudflare's free-plan request limit preserves the 100 MiB cap.
+export const ENCRYPTED_UPLOAD_CHUNK_BYTES = 20 * MEGABYTE;
+export const MAX_ENCRYPTED_UPLOAD_BYTES = MAX_UPLOAD_BYTES + Math.ceil(MAX_UPLOAD_BYTES / (4 * MEGABYTE)) * 16;
 
 // Profile pictures are rendered in every sidebar, avatar, and call tile, so
 // they keep a much smaller ceiling.

@@ -7,7 +7,9 @@ import { releaseGoogleSlotKey } from "./alpha-gates.js";
 import { verifyFreshGoogleFirebaseCredential } from "./alpha-google-credential.js";
 import { getOrReserveGoogleSalt } from "./alpha-google-salt.js";
 import { provisionInitialUserSlots } from "./alpha-provision.js";
-import { verifyAuthoritativeGrant } from "./alpha-channel-authority.js";
+import { openAuthoritativeChannelKey, verifyAuthoritativeGrant } from "./alpha-channel-authority.js";
+import { encryptMessage, importAesKey } from "../../src/crypto/primitives.js";
+import { proxyEncryptedUpload } from "./encrypted-upload.js";
 import { userKeyProofPublicX, verifyGoogleUserKey } from "./alpha-user-key-proof.js";
 import { verifySavedSlotProof } from "./alpha-saved-proof.js";
 import { initialIdentityClaim } from "./alpha-identity-claim.js";
@@ -1912,13 +1914,36 @@ export default {
       }
     }
 
+    if (url.pathname === "/encrypted-upload") {
+      const headers = { ...getCorsHeaders(request), "Cache-Control": "no-store" };
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
+      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, headers);
+      try {
+        const identity = await requireWorkerActiveSession(request, env);
+        const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_KEY);
+        const response = await proxyEncryptedUpload(request, identity, {
+          readIntent: (id) => readFirestoreDoc(account, "encrypted-upload-intents", id),
+          readProfile: (uid) => readFirestoreDoc(account, "users", uid)
+        });
+        return new Response(response.body, { status: response.status, headers: {
+          ...headers, "Content-Type": response.headers.get("Content-Type") || "text/plain"
+        } });
+      } catch (error) {
+        const status = error?.status === 401 ? 401 : 503;
+        if (status === 503) console.error("[ENCRYPTED-UPLOAD] request failed");
+        return json({ error: status === 401 ? "An active session is required." : "Encrypted upload unavailable." }, status, headers);
+      }
+    }
+
     if (url.pathname === "/messages") {
       const headers = getCorsHeaders(request);
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
       if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, headers);
       try {
         const identity = await requireWorkerActiveSession(request, env);
-        if (Number(request.headers.get("Content-Length") || 0) > 16384) return json({ error: "Request too large" }, 413, headers);
+        // An encrypted edit includes both the replacement and expected envelope.
+        const maxMessageRequestBytes = 36 * 1024;
+        if (Number(request.headers.get("Content-Length") || 0) > maxMessageRequestBytes) return json({ error: "Request too large" }, 413, headers);
         const reader = request.body?.getReader();
         if (!reader) return json({ error: "Invalid request" }, 400, headers);
         let size = 0;
@@ -1927,7 +1952,7 @@ export default {
           const { done, value } = await reader.read();
           if (done) break;
           size += value.byteLength;
-          if (size > 16384) {
+          if (size > maxMessageRequestBytes) {
             await reader.cancel();
             return json({ error: "Request too large" }, 413, headers);
           }
@@ -1944,6 +1969,34 @@ export default {
           readDocument: (collection, id) => readFirestoreDoc(account, collection, id),
           documentName: (collection, id) => `${databasePath(account)}/documents/${collection}/${id}`,
           commit: (writes) => commitFirestoreWrites(account, writes),
+          encryptText: async (channel, messageId, author, text) => {
+            const root = await readFirestoreDoc(account, "crypto-channel-keys", channel);
+            const version = Number(root?.fields?.currentVersion?.integerValue);
+            if (!root?.updateTime || root.fields?.channelId?.stringValue !== channel ||
+                !Number.isSafeInteger(version) || version < 1) throw new Error("Channel key unavailable.");
+            const collection = `crypto-channel-keys/${channel}/versions`;
+            const record = await readFirestoreDoc(account, collection, String(version));
+            if (!record?.updateTime) throw new Error("Channel key unavailable.");
+            const { masterKey, fallbackMasterKey, onFallback } = channelMasterKeyConfig(env);
+            let raw;
+            try {
+              raw = await openAuthoritativeChannelKey(channel, version, {
+                channelId: record.fields?.channelId?.stringValue,
+                keyVersion: Number(record.fields?.keyVersion?.integerValue),
+                iv: record.fields?.iv?.stringValue, ciphertext: record.fields?.ciphertext?.stringValue
+              }, masterKey, fallbackMasterKey, onFallback);
+              const context = new TextEncoder().encode(JSON.stringify(["quadchat-alpha-message-v1", channel, messageId, author, version]));
+              const encrypted = await encryptMessage(text, await importAesKey(raw), context);
+              const name = (path, id) => `${databasePath(account)}/documents/${path}/${id}`;
+              return { encrypted: { ...encrypted, keyVersion: version }, checks: [
+                { verify: name("crypto-channel-keys", channel), currentDocument: { updateTime: root.updateTime } },
+                { verify: name(collection, String(version)), currentDocument: { updateTime: record.updateTime } }
+              ] };
+            } finally {
+              raw?.fill(0);
+              clearChannelMasterKeys(masterKey, fallbackMasterKey);
+            }
+          },
           moderate: async (text, channel, checkSpam) => {
             const moderationRequest = new Request(request.url, {
               method: "POST",

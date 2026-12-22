@@ -31,6 +31,29 @@ test("parses fenced blocks without formatting their contents", () => {
   assert.equal(tokens.filter((token) => token.type === "code").length, 1);
 });
 
+test("parses a code block whose opening fence follows text on the same line", () => {
+  const input = "extra **text** blah ```js\nconst x = `value`;\n```\nAfter ~~text~~";
+  const tokens = tokenizeMarkdown(input);
+  assert.equal(tokens.map((token) => token.raw).join(""), input);
+  assert.equal(tokens.find((token) => token.type === "bold").content, "text");
+  assert.equal(tokens.find((token) => token.type === "strike").content, "text");
+  const block = tokens.find((token) => token.type === "code-block");
+  assert.equal(block.language, "js");
+  assert.equal(block.content, "const x = `value`;");
+});
+
+test("parses inline opening fences without a language and multiple blocks", () => {
+  const input = "first ```\r\none\r\n```\r\nsecond ```python\nprint(2)\n```";
+  const tokens = tokenizeMarkdown(input);
+  assert.equal(tokens.map((token) => token.raw).join(""), input);
+  assert.deepEqual(tokens.filter((token) => token.type === "code-block").map(({ language, content }) => [language, content]),
+    [["", "one"], ["python", "print(2)"]]);
+});
+
+test("does not treat four opening backticks as a triple fence", () => {
+  assert.equal(tokenizeMarkdown("text ````js\ncode\n```").some((token) => token.type === "code-block"), false);
+});
+
 test("leaves an unfinished code fence as text", () => {
   const input = "```\nunfinished\n";
   assert.deepEqual(tokenizeMarkdown(input), [{ type: "text", raw: input }]);

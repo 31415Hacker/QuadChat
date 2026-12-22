@@ -13,6 +13,11 @@ export function isTransientWorkerError(error) {
 }
 
 export async function requestWorkerMessage({ url, user, payload, fetchImpl = fetch }) {
+  let parsed;
+  try { parsed = new URL(url); } catch { throw new Error("A secure message service URL is required."); }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+    throw new Error("A secure message service URL is required.");
+  }
   const token = await user.getIdToken();
   const response = await fetchImpl(url, {
     method: "POST",
@@ -30,50 +35,29 @@ export async function requestWorkerMessage({ url, user, payload, fetchImpl = fet
   }
 }
 
-export async function createMessageWithFallback({ enabled = true, supported = true, attemptWorker, fallback, readExisting, matchesExisting }) {
+export async function createMessageWithFallback({ enabled = true, supported = true, attemptWorker, readExisting, matchesExisting }) {
   if (!enabled || !supported) {
-    await fallback();
-    return "fallback";
+    throw new Error("The message service is unavailable for this operation.");
   }
   try {
     await attemptWorker();
     return "worker";
   } catch (error) {
     if (!isTransientWorkerError(error)) throw error;
-    // A server read is required before fallback: a local cache miss cannot
-    // establish that a timed-out request did not already commit.
-    const existing = await readExisting();
-    if (existing) {
-      if (matchesExisting(existing)) return "worker";
-      throw new Error("A different message already uses this message ID.");
+    // The Worker may have committed before a timeout. Never retry directly.
+    if (readExisting && matchesExisting) {
+      const existing = await readExisting();
+      if (existing && matchesExisting(existing)) return "worker";
+      if (existing) throw new Error("A different message already uses this message ID.");
     }
-    try {
-      await fallback();
-      return "fallback";
-    } catch (fallbackError) {
-      // The Worker can still commit between the read and fallback attempt.
-      try {
-        const committed = await readExisting();
-        if (committed && matchesExisting(committed)) return "worker";
-      } catch {
-        // Preserve the original fallback error.
-      }
-      throw fallbackError;
-    }
+    throw error;
   }
 }
 
 export async function mutateMessageWithFallback(attemptWorker, fallback, { enabled = true, supported = true } = {}) {
   if (!enabled || !supported) {
-    await fallback();
-    return "fallback";
+    throw new Error("The message service is unavailable for this operation.");
   }
-  try {
-    await attemptWorker();
-    return "worker";
-  } catch (error) {
-    if (!isTransientWorkerError(error)) throw error;
-    await fallback();
-    return "fallback";
-  }
+  await attemptWorker();
+  return "worker";
 }

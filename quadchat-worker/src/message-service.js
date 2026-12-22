@@ -1,4 +1,5 @@
 import { MAX_UPLOAD_BYTES } from "../../src/config/uploadLimits.js";
+import { encodeAlphaReply } from "../../src/crypto/alpha-reply.js";
 
 // Callers cannot supply Firestore paths, field masks, author IDs, or arbitrary fields.
 const CHANNELS = new Set(["group", "updates", "suggestions"]);
@@ -16,7 +17,11 @@ const ACTION_FIELDS = {
   createGamingPost: ["title", "note", "tableData", "groupCallKey", "groupCallTitle", "groupCallIsProtected", "messageId"],
   rsvp: ["messageId", "status", "customText"],
   createAttachments: ["text", "assetIds", "replyId", "messageId"],
-  createVoice: ["assetId", "messageId"]
+  createVoice: ["assetId", "messageId"],
+  encryptedCreate: ["text", "replyTo", "messageId"],
+  encryptedEdit: ["text", "replyTo", "messageId", "expected"],
+  encryptedMediaCreate: ["encrypted", "messageId"],
+  encryptedMediaEdit: ["encrypted", "messageId", "expected"]
 };
 
 function fail(status, message) {
@@ -35,8 +40,19 @@ function stringValue(value) {
   return { stringValue: value };
 }
 
+function validEnvelope(value) {
+  return value && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === 4 &&
+    Object.keys(value).every((key) => ["v", "iv", "ciphertext", "keyVersion"].includes(key)) &&
+    value.v === 2 && Number.isSafeInteger(value.keyVersion) && value.keyVersion > 0 &&
+    typeof value.iv === "string" && /^[A-Za-z0-9+/]{16}$/.test(value.iv) &&
+    typeof value.ciphertext === "string" && value.ciphertext.length >= 24 &&
+    value.ciphertext.length <= 16384 && value.ciphertext.length % 4 === 0 &&
+    /^[A-Za-z0-9+/]+={0,2}$/.test(value.ciphertext);
+}
+
 export async function routeTextMessage(body, identity, {
-  readDocument, commit, moderate, documentName, now = Date.now, newId = () => crypto.randomUUID()
+  readDocument, commit, moderate, documentName, encryptText, now = Date.now, newId = () => crypto.randomUUID()
 }) {
   if (!body || typeof body !== "object" || Array.isArray(body) ||
       !Object.hasOwn(ACTION_FIELDS, body.action) ||
@@ -44,7 +60,8 @@ export async function routeTextMessage(body, identity, {
       Object.keys(body).some((key) => !["action", "channel", ...ACTION_FIELDS[body.action]].includes(key))) {
     fail(400, "Invalid message request.");
   }
-  const creating = ["create", "createPoll", "createGamingPost", "createAttachments", "createVoice"].includes(body.action);
+  const creating = ["create", "createPoll", "createGamingPost", "createAttachments", "createVoice", "encryptedCreate", "encryptedMediaCreate"].includes(body.action);
+  const opaqueMedia = ["encryptedMediaCreate", "encryptedMediaEdit"].includes(body.action);
   if (creating && body.messageId !== undefined && (typeof body.messageId !== "string" || !ID.test(body.messageId))) {
     fail(400, "Invalid message request.");
   }
@@ -54,6 +71,20 @@ export async function routeTextMessage(body, identity, {
   if (["create", "edit", "customVote"].includes(body.action) &&
       (typeof body.text !== "string" || !body.text.trim() ||
        body.text.length > (body.action === "customVote" ? 120 : 2500))) fail(400, "Invalid message text.");
+  if (["encryptedCreate", "encryptedEdit"].includes(body.action)) {
+    if (typeof body.text !== "string" || !body.text.trim() || body.text.length > 500 ||
+        body.text.trim().startsWith("\u001e")) fail(400, "Invalid message text.");
+    if (body.replyTo !== undefined) {
+      try { encodeAlphaReply(body.text.trim(), body.replyTo); }
+      catch { fail(400, "Invalid reply."); }
+    }
+    if (body.action === "encryptedEdit" &&
+        (!body.expected || typeof body.expected !== "object" ||
+         typeof body.expected.iv !== "string" || typeof body.expected.ciphertext !== "string" ||
+         !Number.isSafeInteger(body.expected.keyVersion))) fail(400, "Invalid edit.");
+  }
+  if (opaqueMedia && !validEnvelope(body.encrypted)) fail(400, "Invalid encrypted message.");
+  if (body.action === "encryptedMediaEdit" && !validEnvelope(body.expected)) fail(400, "Invalid edit.");
   if (body.action === "reaction" && !REACTIONS.has(body.emoji)) fail(400, "Invalid reaction.");
   if (body.action === "reaction" && body.selected !== undefined && typeof body.selected !== "boolean") fail(400, "Invalid reaction.");
   if (body.action === "pin" && typeof body.pinned !== "boolean") fail(400, "Invalid pin.");
@@ -176,16 +207,32 @@ export async function routeTextMessage(body, identity, {
     existing = await readDocument(collection, id);
     if (!existing?.updateTime) fail(404, "Message not found.");
     if (existing.fields?.deleted?.booleanValue === true) fail(409, "Message was deleted.");
-    if (body.action === "edit" && !admin && existing.fields?.userId?.stringValue !== uid) fail(403, "Message access denied.");
+    if (["edit", "encryptedEdit", "encryptedMediaEdit"].includes(body.action) && !admin && existing.fields?.userId?.stringValue !== uid) fail(403, "Message access denied.");
     if (body.action === "delete" && !admin && existing.fields?.userId?.stringValue !== uid) fail(403, "Message access denied.");
     if (body.action === "pin" && !admin) fail(403, "Only admins can pin messages.");
+  }
+  if (body.action === "encryptedEdit" || body.action === "encryptedMediaEdit") {
+    const old = existing.fields?.encrypted?.mapValue?.fields;
+    if (!old || old.iv?.stringValue !== body.expected.iv ||
+        old.ciphertext?.stringValue !== body.expected.ciphertext ||
+        Number(old.keyVersion?.integerValue) !== body.expected.keyVersion) fail(409, "Message changed while editing.");
+  }
+  if (opaqueMedia) {
+    // Only validate the public envelope and authoritative key version. The Worker
+    // deliberately never opens the media payload or inspects its contents.
+    const root = await readDocument("crypto-channel-keys", body.channel);
+    if (!root?.updateTime || root.fields?.channelId?.stringValue !== body.channel ||
+        Number(root.fields?.currentVersion?.integerValue) !== body.encrypted.keyVersion) {
+      fail(409, "Channel key changed. Try again.");
+    }
+    checks.push({ verify: documentName("crypto-channel-keys", body.channel), currentDocument: { updateTime: root.updateTime } });
   }
   const texts = body.action === "createPoll" ? [body.question.trim(), ...body.options.map((option) => option.trim())]
     : body.action === "createGamingPost" ? [body.title.trim(), body.note.trim(), body.groupCallTitle.trim(),
       ...body.tableData.headers.map((header) => header.trim()), ...body.tableData.rows.flatMap((row) => [row.label.trim(), row.detail.trim()])].filter(Boolean)
     : body.action === "createAttachments" && body.text?.trim() ? [body.text.trim()]
     : body.action === "rsvp" && body.status === "custom" ? [body.customText.trim()]
-    : ["create", "edit", "customVote"].includes(body.action) ? [body.text.trim()] : [];
+    : ["create", "edit", "customVote", "encryptedCreate", "encryptedEdit"].includes(body.action) ? [body.text.trim()] : [];
   if (!admin && texts.length) {
     // Split on field boundaries to preserve the provider's 2500-character limit.
     const chunks = [];
@@ -194,13 +241,44 @@ export async function routeTextMessage(body, identity, {
       else chunks[chunks.length - 1] += `\n${text}`;
     }
     for (const [index, text] of chunks.entries()) {
-      const result = await moderate(text, body.channel, creating && index === 0);
+      const result = await moderate(text, body.channel, (creating || body.action === "encryptedEdit") && index === 0);
       if (!result || typeof result.flagged !== "boolean") fail(503, "Message moderation is unavailable.");
       if (result.flagged) fail(403, "Message blocked by moderation.");
     }
   }
   let write;
-  if (body.action === "create") write = {
+  if (opaqueMedia) {
+    const e = body.encrypted;
+    const envelope = { mapValue: { fields: {
+      v: { integerValue: String(e.v) }, iv: stringValue(e.iv),
+      ciphertext: stringValue(e.ciphertext), keyVersion: { integerValue: String(e.keyVersion) }
+    } } };
+    write = creating
+      ? { update: { name, fields: { userId: stringValue(uid), encrypted: envelope } },
+          currentDocument: { exists: false }, updateTransforms: [{ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }] }
+      : { update: { name, fields: { encrypted: envelope, edited: { booleanValue: true } } },
+          updateMask: { fieldPaths: ["encrypted", "edited"] }, currentDocument: { updateTime: existing.updateTime },
+          updateTransforms: [{ fieldPath: "editedAt", setToServerValue: "REQUEST_TIME" }] };
+  }
+  else if (body.action === "encryptedCreate" || body.action === "encryptedEdit") {
+    if (typeof encryptText !== "function") fail(503, "Message encryption is unavailable.");
+    const author = creating ? uid : existing.fields?.userId?.stringValue;
+    if (!author) fail(409, "Message author unavailable.");
+    const content = body.replyTo ? encodeAlphaReply(body.text.trim(), body.replyTo) : body.text.trim();
+    const { encrypted, checks: keyChecks } = await encryptText(body.channel, id, author, content);
+    checks.push(...keyChecks);
+    const envelope = { mapValue: { fields: {
+      v: { integerValue: String(encrypted.v) }, iv: stringValue(encrypted.iv),
+      ciphertext: stringValue(encrypted.ciphertext), keyVersion: { integerValue: String(encrypted.keyVersion) }
+    } } };
+    write = creating
+      ? { update: { name, fields: { userId: stringValue(uid), encrypted: envelope } },
+          currentDocument: { exists: false }, updateTransforms: [{ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }] }
+      : { update: { name, fields: { encrypted: envelope, edited: { booleanValue: true } } },
+          updateMask: { fieldPaths: ["encrypted", "edited"] }, currentDocument: { updateTime: existing.updateTime },
+          updateTransforms: [{ fieldPath: "editedAt", setToServerValue: "REQUEST_TIME" }] };
+  }
+  else if (body.action === "create") write = {
     update: { name, fields: { text: stringValue(body.text.trim()), userId: stringValue(uid), ...(reply ? { replyTo: reply } : {}) } },
     currentDocument: { exists: false },
     updateTransforms: [{ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }]

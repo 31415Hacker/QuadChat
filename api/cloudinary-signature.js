@@ -75,7 +75,8 @@ function validateUpload(metadata) {
     // Cloudinary rejects the .bin extension for raw uploads ("resources with
     // extension bin are not allowed"), so ciphertext uses a neutral binary
     // extension instead.
-    if (fileType !== "application/octet-stream" || fileName !== "encrypted.dat" || metadata.workerVerified === true) {
+    if (fileType !== "application/octet-stream" || fileName !== "encrypted.dat" ||
+        metadata.workerVerified === true || metadata.encryptedProxy !== true) {
       return "Invalid encrypted upload.";
     }
   } else if (kind === "profile") {
@@ -187,6 +188,12 @@ export async function handleCloudinarySignature(req, res, { auth, store }) {
     const params = body.kind === "encrypted"
       ? { timestamp, type: "authenticated" }
       : { timestamp, type: "authenticated", upload_preset: uploadPreset };
+    const encryptedProxy = body.kind === "encrypted" && body.encryptedProxy === true;
+    const proxyIntentId = encryptedProxy ? crypto.randomUUID() : null;
+    if (encryptedProxy) {
+      params.public_id = `quadchat_${proxyIntentId}.dat`;
+      params.overwrite = false;
+    }
     let intentId;
     if (body.workerVerified === true && body.kind !== "profile") {
       intentId = crypto.randomUUID();
@@ -204,6 +211,14 @@ export async function handleCloudinarySignature(req, res, { auth, store }) {
         .join("&") + apiSecret;
     const signature = crypto.createHash("sha1").update(stringToSign).digest("hex");
 
+    if (encryptedProxy) {
+      await store.doc(`encrypted-upload-intents/${proxyIntentId}`).create({
+        uid: identity.uid, sessionId: identity.sessionId,
+        cloudName, apiKey, signature, timestamp, publicId: params.public_id,
+        size: Number(body.fileSize), expiresAt: Date.now() + 50 * 60 * 1000
+      });
+      return res.status(200).json({ proxyIntentId });
+    }
     return res
       .status(200)
       .json({ signature, timestamp, apiKey, cloudName, uploadPreset: params.upload_preset, type: "authenticated",

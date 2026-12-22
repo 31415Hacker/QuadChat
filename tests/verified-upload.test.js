@@ -92,24 +92,39 @@ test("encrypted uploads accept only anonymous ciphertext metadata and account fo
   const maxCiphertextBytes = MAX_UPLOAD_BYTES + Math.ceil(MAX_UPLOAD_BYTES / (4 * 1024 * 1024)) * 16;
   const request = { method: "POST", headers: { authorization: "Bearer token" },
     body: { kind: "encrypted", fileName: "encrypted.dat", fileType: "application/octet-stream",
-      fileSize: maxCiphertextBytes } };
+      fileSize: maxCiphertextBytes, encryptedProxy: true } };
   const signed = response();
   await handleCloudinarySignature(request, signed, { auth, store });
   assert.equal(signed.code, 200);
-  // Raw ciphertext uploads must not reuse the image/video upload preset.
-  assert.equal(signed.body.uploadPreset, undefined);
-  const expected = crypto.createHash("sha1")
-    .update(`timestamp=${signed.body.timestamp}&type=authenticatedsecret`).digest("hex");
-  assert.equal(signed.body.signature, expected);
+  assert.ok(signed.body.proxyIntentId);
+  assert.equal(signed.body.signature, undefined);
   for (const bad of [
     { fileName: "secret-photo.png" }, { fileType: "image/png" },
     { fileName: "encrypted.bin" },
-    { fileSize: request.body.fileSize + 1 }, { workerVerified: true }
+    { fileSize: request.body.fileSize + 1 }, { workerVerified: true }, { encryptedProxy: false }
   ]) {
     const rejected = response();
     await handleCloudinarySignature({ ...request, body: { ...request.body, ...bad } }, rejected, { auth, store });
     assert.equal(rejected.code, 400);
   }
+});
+
+test("encrypted proxy upload creates a session-bound intent without exposing the upload signature", async () => {
+  Object.assign(process.env, { VITE_CLOUDINARY_CLOUD_NAME: "cloud", VITE_CLOUDINARY_UPLOAD_PRESET: "preset", CLOUDINARY_API_KEY: "key", CLOUDINARY_API_SECRET: "secret" });
+  const res = response();
+  await handleCloudinarySignature({ method: "POST", headers: { authorization: "Bearer token" },
+    body: { kind: "encrypted", encryptedProxy: true, fileName: "encrypted.dat",
+      fileType: "application/octet-stream", fileSize: 42 } }, res, { auth, store });
+  assert.equal(res.code, 200);
+  assert.deepEqual(Object.keys(res.body), ["proxyIntentId"]);
+  const intent = records.get(`encrypted-upload-intents/${res.body.proxyIntentId}`);
+  assert.equal(intent.uid, identity.uid);
+  assert.equal(intent.sessionId, identity.sessionId);
+  assert.equal(intent.size, 42);
+  assert.equal(intent.publicId, `quadchat_${res.body.proxyIntentId}.dat`);
+  assert.equal(intent.signature, crypto.createHash("sha1").update(
+    `overwrite=false&public_id=${intent.publicId}&timestamp=${intent.timestamp}&type=authenticatedsecret`
+  ).digest("hex"));
 });
 
 test("plain message and voice uploads stop at the shared 100 MB cap", async () => {
