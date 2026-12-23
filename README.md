@@ -13,6 +13,12 @@ shortcut inserts the markers and places the cursor between them.
 | Strikethrough | Ctrl+Shift+X | Cmd+Shift+X | `~~text~~` |
 | Inline code | Ctrl+Shift+E | Cmd+Shift+E | `` `text` `` |
 
+Start a line with `# `, `## `, or `### ` to create a heading. Headings can
+also contain inline formatting such as bold text and links.
+For inline bold, italic, strikethrough, and code, keep the text directly against
+the markers and separate the formatted part from surrounding text with
+whitespace (or place it at the start or end of the message).
+
 For a multiline code block, put triple backticks before the code and on their
 own line after it. The opening backticks may follow text on the same line, and
 an optional language name may follow them. There is no

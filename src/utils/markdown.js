@@ -1,6 +1,7 @@
 // A deliberately small Markdown dialect; unrecognized syntax stays text.
-const INLINE = /(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s]+|(?<!`)`[^`\n]+`(?!`)|\*\*[^*\n]+\*\*|(?<!\w)__[^_\n]+__(?!\w)|\*[^*\n]+\*|(?<!\w)_[^_\n]+_(?!\w)|~~[^~\n]+~~)/g;
+const INLINE = /(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s]+|(?<!\S)(?:`[^\s`](?:[^`\n]*[^\s`])?`|\*\*[^\s*](?:[^*\n]*[^\s*])?\*\*|__[^\s_](?:[^_\n]*[^\s_])?__|\*[^\s*](?:[^*\n]*[^\s*])?\*|_[^\s_](?:[^_\n]*[^\s_])?_|~~[^\s~](?:[^~\n]*[^\s~])?~~)(?!\S))/g;
 const FENCED = /(?<!`)```[ \t]*([A-Za-z0-9_+.#-]*)[ \t]*\r?\n([\s\S]*?)^```[ \t]*(?=\r?$)/gm;
+const HEADING = /^ {0,3}(#{1,3})[ \t]+([^\r\n]*\S)[ \t]*(?=\r?$)/gm;
 
 export function toggleMarkdown(text, start, end, marker) {
   const length = marker.length;
@@ -48,16 +49,31 @@ function tokenizeInline(text) {
   return tokens;
 }
 
+function tokenizeHeadings(text) {
+  const tokens = [];
+  let last = 0;
+  for (const match of text.matchAll(HEADING)) {
+    tokens.push(...tokenizeInline(text.slice(last, match.index)));
+    tokens.push({
+      type: "heading", raw: match[0], level: match[1].length,
+      content: match[2], children: tokenizeInline(match[2])
+    });
+    last = match.index + match[0].length;
+  }
+  tokens.push(...tokenizeInline(text.slice(last)));
+  return tokens;
+}
+
 export function tokenizeMarkdown(text) {
   text = String(text || "");
   const tokens = [];
   let last = 0;
   for (const match of text.matchAll(FENCED)) {
-    tokens.push(...tokenizeInline(text.slice(last, match.index)));
+    tokens.push(...tokenizeHeadings(text.slice(last, match.index)));
     const content = match[2].replace(/\r?\n$/, "");
     tokens.push({ type: "code-block", raw: match[0], content, language: match[1] || "" });
     last = match.index + match[0].length;
   }
-  tokens.push(...tokenizeInline(text.slice(last)));
+  tokens.push(...tokenizeHeadings(text.slice(last)));
   return tokens;
 }

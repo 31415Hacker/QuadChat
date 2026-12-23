@@ -92,15 +92,18 @@ export function renderMessageText(
 
     return part;
   });
-  return tokenizeMarkdown(String(text)).map((token, index) => {
+  const renderToken = (token, index) => {
     if (token.type === "text") return <Fragment key={index}>{renderPlain(token.raw)}</Fragment>;
     if (token.type === "code") return <code className="message-inline-code" key={index}>{token.content}</code>;
     if (token.type === "code-block") return <CodeBlock key={index} code={token.content} language={token.language} />;
+    if (token.type === "heading") return <span key={index} role="heading" aria-level={token.level}
+      className={`message-heading message-heading--${token.level}`}>{token.children.map(renderToken)}</span>;
     if (token.type === "link") return <a key={index} href={safeUrl(token.url)} target="_blank" rel="noopener noreferrer">{token.content}</a>;
     if (token.type === "bold") return <strong key={index}>{renderPlain(token.content)}</strong>;
     if (token.type === "italic") return <em key={index}>{renderPlain(token.content)}</em>;
     return <del key={index}>{renderPlain(token.content)}</del>;
-  });
+  };
+  return tokenizeMarkdown(String(text)).map(renderToken);
 }
 
 export function getReplyPreview(text) {

@@ -1554,6 +1554,7 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     const checkForUpdate = async () => {
+      if (document.visibilityState !== "visible") return;
       try {
         const response = await fetch(`/version.json?at=${Date.now()}`, { cache: "no-store" });
         if (!response.ok) return;
@@ -1565,12 +1566,17 @@ export default function App() {
         // A missed check must never interrupt chat or calls.
       }
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void checkForUpdate();
+    };
 
     checkForUpdate();
-    const interval = window.setInterval(checkForUpdate, 30_000);
+    const interval = window.setInterval(checkForUpdate, 10_000);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       cancelled = true;
       window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, []);
 

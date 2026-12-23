@@ -21,6 +21,50 @@ test("does not format underscores inside words or URLs", () => {
   assert.ok(tokenizeMarkdown(input).every((token) => token.type === "text"));
 });
 
+test("requires non-whitespace inside inline markers", () => {
+  for (const input of ["* hi *", "** hi**", "**hi **", "_ hi_", "__hi __", "~~ hi~~", "` hi`", "`hi `"]) {
+    assert.ok(tokenizeMarkdown(input).every((token) => token.type === "text"), input);
+  }
+  for (const input of ["*hello world*", "**hello world**", "_hello world_", "__hello world__", "~~hello world~~", "`hello world`"]) {
+    assert.notEqual(tokenizeMarkdown(input)[0].type, "text", input);
+  }
+});
+
+test("requires whitespace or string boundaries outside inline markers", () => {
+  for (const input of ["a**bold**", "**bold**a", "(**bold**)", "a*italic*", "*italic*!", "a~~strike~~", "`code`."]) {
+    assert.ok(tokenizeMarkdown(input).every((token) => token.type === "text"), input);
+  }
+  const input = "**bold** *italic*\n~~strike~~ `code`";
+  assert.deepEqual(tokenizeMarkdown(input).filter((token) => token.type !== "text").map((token) => token.type),
+    ["bold", "italic", "strike", "code"]);
+});
+
+test("parses three heading levels and preserves inline formatting and source", () => {
+  const input = "# Big **bold**\n## Medium `code`\r\n### Small [link](https://example.com)\nBody";
+  const tokens = tokenizeMarkdown(input);
+  assert.equal(tokens.map((token) => token.raw).join(""), input);
+  const headings = tokens.filter((token) => token.type === "heading");
+  assert.deepEqual(headings.map((token) => token.level), [1, 2, 3]);
+  assert.equal(headings[0].children.find((token) => token.type === "bold").content, "bold");
+  assert.equal(headings[1].children.find((token) => token.type === "code").content, "code");
+  assert.equal(headings[2].children.find((token) => token.type === "link").url, "https://example.com");
+});
+
+test("recognizes headings only at the start of a line and never inside fenced code", () => {
+  const input = "text # not a heading\n#### not supported\n#hashtag\n# \n```sh\n# comment\n```\n### actual";
+  const tokens = tokenizeMarkdown(input);
+  assert.equal(tokens.map((token) => token.raw).join(""), input);
+  assert.deepEqual(tokens.filter((token) => token.type === "heading").map((token) => token.content), ["actual"]);
+  assert.equal(tokens.find((token) => token.type === "code-block").content, "# comment");
+});
+
+test("supports heading markers with indentation and keeps other lines intact", () => {
+  const input = "  ## Heading  \n    # not a heading\nordinary";
+  const tokens = tokenizeMarkdown(input);
+  assert.equal(tokens.map((token) => token.raw).join(""), input);
+  assert.deepEqual(tokens.filter((token) => token.type === "heading").map((token) => [token.level, token.content]), [[2, "Heading"]]);
+});
+
 test("parses fenced blocks without formatting their contents", () => {
   const input = "Before\n```js\nconst x = `value`;\n// **literal** @alice\n```\nAfter `inline`";
   const tokens = tokenizeMarkdown(input);
