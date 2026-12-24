@@ -1,5 +1,6 @@
 import { auth } from "./firebase.js";
 import { ENCRYPTED_UPLOAD_CHUNK_BYTES } from "./src/config/uploadLimits.js";
+import { isCompletedEncryptedUpload } from "./src/utils/encryptedUploadResponse.js";
 
 export async function uploadToCloudinary(file, kind = "message", { workerVerified = false, resourceType = "auto" } = {}) {
   if (!["auto", "raw"].includes(resourceType)) throw new Error("Invalid upload type.");
@@ -54,7 +55,9 @@ export async function uploadToCloudinary(file, kind = "message", { workerVerifie
         throw new Error("Unexpected encrypted upload response.");
       }
     }
-    if (result?.done !== true) throw new Error("Encrypted upload did not complete.");
+    if (!isCompletedEncryptedUpload(result, signed.proxyIntentId, file.size <= ENCRYPTED_UPLOAD_CHUNK_BYTES)) {
+      throw new Error("Encrypted upload did not complete.");
+    }
   } else {
     if (type !== "authenticated") throw new Error("Upload security is not configured.");
 
