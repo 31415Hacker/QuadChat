@@ -75,8 +75,10 @@ export async function proxyEncryptedUpload(request, identity, { readIntent, read
     },
     cancel(reason) { return reader.cancel(reason); }
   });
-  return send(`https://api.cloudinary.com/v1_1/${cloud}/raw/upload`, {
-    method: "POST", redirect: "error", duplex: "half",
+  // Workers before the 2026-12-22 compatibility date reject redirect: "error"
+  // before sending the request. Manual mode also prevents forwarding ciphertext.
+  const response = await send(`https://api.cloudinary.com/v1_1/${cloud}/raw/upload`, {
+    method: "POST", redirect: "manual", duplex: "half",
     headers: {
       "Content-Type": `multipart/form-data; boundary=${boundary}`,
       "X-Unique-Upload-Id": intentId,
@@ -84,4 +86,8 @@ export async function proxyEncryptedUpload(request, identity, { readIntent, read
     },
     body: stream
   });
+  if (response.status >= 300 && response.status < 400) {
+    return new Response("Upload service returned a redirect.", { status: 502 });
+  }
+  return response;
 }

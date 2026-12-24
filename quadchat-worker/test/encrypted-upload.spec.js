@@ -36,7 +36,8 @@ describe("encrypted upload proxy", () => {
     const { request, deps } = fixture();
     deps.send = async (url, options) => {
       expect(url).toBe("https://api.cloudinary.com/v1_1/our-cloud/raw/upload");
-      expect(options.redirect).toBe("error");
+      expect(options.redirect).toBe("manual");
+      expect(new Request(url, options).redirect).toBe("manual");
       expect(options.headers["Content-Range"]).toBe("bytes 0-4/5");
       const bytes = new Uint8Array(await new Response(options.body).arrayBuffer());
       const text = new TextDecoder().decode(bytes);
@@ -46,6 +47,18 @@ describe("encrypted upload proxy", () => {
     };
     const result = await proxyEncryptedUpload(request(), identity, deps);
     expect(result.status).toBe(200);
+  });
+
+  it("rejects redirects without forwarding their location to the client", async () => {
+    const { request, deps } = fixture();
+    deps.send = async (_url, options) => {
+      expect(options.redirect).toBe("manual");
+      await new Response(options.body).arrayBuffer();
+      return new Response(null, { status: 307, headers: { Location: "https://other.example/upload" } });
+    };
+    const result = await proxyEncryptedUpload(request(), identity, deps);
+    expect(result.status).toBe(502);
+    expect(result.headers.get("Location")).toBeNull();
   });
 
   it("fails closed for mute, expired or foreign intents and malformed requests", async () => {
