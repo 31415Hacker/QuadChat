@@ -437,6 +437,9 @@ export default function App() {
     spamMuteLevelResetHours: 1,
     duplicateMessageLimit: 3,
     duplicateMessageWindowSeconds: 60,
+    shortMessageLimit: 5,
+    shortMessageLength: 3,
+    shortMessageWindowSeconds: 8,
     settingsLoaded: false
   });
   const [updateAvailable, setUpdateAvailable] = useState(false);
@@ -1537,6 +1540,9 @@ export default function App() {
           ),
           duplicateMessageLimit: Math.max(2, Math.min(100, Math.round(Number(snapshot.data()?.duplicateMessageLimit) || 3))),
           duplicateMessageWindowSeconds: Math.max(1, Math.min(3600, Math.round(Number(snapshot.data()?.duplicateMessageWindowSeconds) || 60))),
+          shortMessageLimit: Math.max(1, Math.min(100, Math.round(Number(snapshot.data()?.shortMessageLimit) || 5))),
+          shortMessageLength: Math.max(1, Math.min(500, Math.round(Number(snapshot.data()?.shortMessageLength) || 3))),
+          shortMessageWindowSeconds: Math.max(1, Math.min(3600, Math.round(Number(snapshot.data()?.shortMessageWindowSeconds) || 8))),
           deploymentStatus: snapshot.data()?.deploymentStatus || "",
           deployingCommit: snapshot.data()?.deployingCommit || "",
           deploymentStartedAt: snapshot.data()?.deploymentStartedAt || 0,
@@ -2877,7 +2883,7 @@ export default function App() {
         setCaptchaRefreshKey((key) => key + 1);
       } finally {
         authFlowRef.current = false;
-        void syncAuthRef.current(auth.currentUser);
+        await syncAuthRef.current(auth.currentUser);
       }
       return;
     }
@@ -2898,7 +2904,7 @@ export default function App() {
       setError(getAuthErrorMessage(firebaseError));
     } finally {
       authFlowRef.current = false;
-      void syncAuthRef.current(auth.currentUser);
+      await syncAuthRef.current(auth.currentUser);
     }
   }
 
@@ -2999,7 +3005,7 @@ export default function App() {
       setError(getAuthErrorMessage(firebaseError));
     } finally {
       authFlowRef.current = false;
-      void syncAuthRef.current(auth.currentUser);
+      await syncAuthRef.current(auth.currentUser);
     }
   }
 
@@ -3514,6 +3520,17 @@ export default function App() {
     }
   }
 
+  async function setShortMessageSetting(key, value, fallback, max) {
+    if (!isCurrentUserAdmin) return;
+    const number = Math.max(1, Math.min(max, Math.round(Number(value) || fallback)));
+    setSettingsMessage("");
+    try {
+      await setDoc(appSettingsRef, { [key]: number, updatedAt: serverTimestamp(), updatedBy: sessionUserId }, { merge: true });
+    } catch (firebaseError) {
+      setSettingsMessage(firebaseError.message);
+    }
+  }
+
   const refreshSignupRequests = useCallback(async () => {
     if (!isCurrentUserAdmin) return;
     try {
@@ -3823,7 +3840,7 @@ export default function App() {
       setEmailLinkError(err.message || "Sign-in failed. Check that this email matches the one the link was generated for.");
     } finally {
       authFlowRef.current = false;
-      void syncAuthRef.current(auth.currentUser);
+      await syncAuthRef.current(auth.currentUser);
     }
   }
 
@@ -5950,6 +5967,7 @@ export default function App() {
              setSpamWindowSeconds={setSpamWindowSeconds}
              setSpamMuteLevelResetHours={setSpamMuteLevelResetHours}
              setDuplicateMessageLimit={setDuplicateMessageLimit}
+             setShortMessageSetting={setShortMessageSetting}
              setDuplicateMessageWindowSeconds={setDuplicateMessageWindowSeconds}
           magicLinkEmail={magicLinkEmail}
           setMagicLinkEmail={setMagicLinkEmail}

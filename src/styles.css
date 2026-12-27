@@ -206,6 +206,17 @@ input {
   width: 26px;
 }
 
+.auth-spinner {
+  animation: app-loading-spin 0.9s linear infinite;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  display: inline-block;
+  flex: 0 0 auto;
+  height: 16px;
+  width: 16px;
+}
+
 @keyframes app-loading-spin {
   to {
     transform: rotate(360deg);
@@ -213,7 +224,8 @@ input {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .app-loading-spinner {
+  .app-loading-spinner,
+  .auth-spinner {
     animation: none;
   }
 }

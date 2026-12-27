@@ -1,4 +1,5 @@
 import { isSignInWithEmailLink } from "firebase/auth";
+import { useRef, useState } from "react";
 import {
   ArrowLeft,
   Chrome,
@@ -47,6 +48,22 @@ export default function AuthScreen({
   passwordResetSent,
   setPasswordResetSent
 }) {
+  const [pendingSignIn, setPendingSignIn] = useState("");
+  const pendingSignInRef = useRef(false);
+
+  async function runAuthAction(kind, action, event) {
+    event?.preventDefault();
+    if (pendingSignInRef.current) return;
+    pendingSignInRef.current = true;
+    setPendingSignIn(kind);
+    try {
+      await action(event);
+    } finally {
+      pendingSignInRef.current = false;
+      setPendingSignIn("");
+    }
+  }
+
   if (!isAuthReady) {
     return (
       <section className="signin-panel" aria-label="Loading QuadChat">
@@ -187,7 +204,7 @@ export default function AuthScreen({
       </div>
 
       {isSignInWithEmailLink(auth, window.location.href) ? (
-        <form className="signin-form" onSubmit={handleEmailLinkSignIn}>
+        <form className="signin-form" onSubmit={(event) => runAuthAction("magic", handleEmailLinkSignIn, event)} aria-busy={Boolean(pendingSignIn)}>
           <label htmlFor="email-link-email">
             <UserRound size={18} />
             <span>Email</span>
@@ -205,10 +222,10 @@ export default function AuthScreen({
           <button
             className="symbol-action"
             type="submit"
-            disabled={!pendingEmailLinkEmail.trim()}
-            aria-label="Sign in with magic link"
+            disabled={Boolean(pendingSignIn) || !pendingEmailLinkEmail.trim()}
+            aria-label={pendingSignIn === "magic" ? "Signing in..." : "Sign in with magic link"}
           >
-            <LogIn size={17} aria-hidden="true" /> Magic link
+            {pendingSignIn === "magic" ? <><span className="auth-spinner" aria-hidden="true" /> <span role="status">Signing in...</span></> : <><LogIn size={17} aria-hidden="true" /> Magic link</>}
           </button>
         </form>
       ) : (
@@ -217,6 +234,7 @@ export default function AuthScreen({
             <button
               className={authView === "signin" ? "active" : ""}
               type="button"
+              disabled={Boolean(pendingSignIn)}
               onClick={() => {
                 setAuthView("signin");
                 setError("");
@@ -228,6 +246,7 @@ export default function AuthScreen({
               <button
                 className={authView === "signup" ? "active" : ""}
                 type="button"
+                disabled={Boolean(pendingSignIn)}
                 onClick={() => {
                   setAuthView("signup");
                   setError("");
@@ -238,7 +257,7 @@ export default function AuthScreen({
             ) : null}
           </div>
 
-          <form className="signin-form" onSubmit={handleAuth}>
+          <form className="signin-form" onSubmit={(event) => runAuthAction(authView === "signup" ? "signup" : "password", handleAuth, event)} aria-busy={Boolean(pendingSignIn)}>
             {authView === "signup" ? (
               <>
                 <div className="invite-code-note">
@@ -307,22 +326,26 @@ export default function AuthScreen({
             <button
               className="symbol-action"
               type="submit"
-              aria-label={authView === "signup" ? "Create account" : "Sign in"}
+              aria-label={pendingSignIn === "password" ? "Signing in..." : pendingSignIn === "signup" ? "Creating account..." : authView === "signup" ? "Create account" : "Sign in"}
               disabled={
-                !email.trim() ||
+                Boolean(pendingSignIn) || !email.trim() ||
                 (authView === "signin" && !password.trim()) ||
                 (authView === "signup" && (!draftName.trim() || !password.trim() || !signupTurnstileToken || !signupCode.trim()))
               }
             >
-              {authView === "signup" ? <UserPlus size={17} aria-hidden="true" /> : <LogIn size={17} aria-hidden="true" />}
-              {authView === "signup" ? "Account" : "Sign in"}
+              {pendingSignIn === "password" || pendingSignIn === "signup" ? (
+                <><span className="auth-spinner" aria-hidden="true" /><span role="status">{pendingSignIn === "signup" ? "Creating account..." : "Signing in..."}</span></>
+              ) : (
+                <>{authView === "signup" ? <UserPlus size={17} aria-hidden="true" /> : <LogIn size={17} aria-hidden="true" />}
+                {authView === "signup" ? "Account" : "Sign in"}</>
+              )}
             </button>
             {authView === "signup" ? (
               <button
                 className="symbol-action"
                 type="button"
                 onClick={handleRequestAccess}
-                disabled={!email.trim() || !draftName.trim() || !signupTurnstileToken}
+                disabled={Boolean(pendingSignIn) || !email.trim() || !draftName.trim() || !signupTurnstileToken}
                 aria-label="Request access"
               >
                 <Send size={17} aria-hidden="true" /> Access
@@ -333,7 +356,7 @@ export default function AuthScreen({
                 type="button"
                 className="forgot-password-link"
                 onClick={handlePasswordReset}
-                disabled={!email.trim()}
+                disabled={Boolean(pendingSignIn) || !email.trim()}
               >
                 Forgot password?
               </button>
@@ -347,10 +370,10 @@ export default function AuthScreen({
           <button
             className="google-button"
             type="button"
-            onClick={signInWithGoogle}
+            onClick={() => runAuthAction("google", signInWithGoogle)}
+            disabled={Boolean(pendingSignIn)}
           >
-            <Chrome size={18} />
-            <span>Continue with Google</span>
+            {pendingSignIn === "google" ? <><span className="auth-spinner" aria-hidden="true" /><span role="status">Signing in...</span></> : <><Chrome size={18} /><span>Continue with Google</span></>}
           </button>
 
           <div className="mode-note">

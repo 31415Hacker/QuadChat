@@ -3,6 +3,7 @@ import {
 	createExecutionContext,
 	waitOnExecutionContext,
 	SELF,
+	runInDurableObject,
 } from "cloudflare:test";
 import { describe, it, expect, vi } from "vitest";
 import worker, {
@@ -16,6 +17,7 @@ import worker, {
 	channelMasterKeyConfig,
 	findAdminBlockedTerms,
 	getSpamMuteEscalation,
+	getShortMessageRule,
 	normalizeSpacedProfanityCandidates,
 	sha256Hex,
 } from "../src";
@@ -192,6 +194,47 @@ describe("Companion pairing codes", () => {
 });
 
 describe("Spam rate limiter", () => {
+	it("uses safe defaults and validates configurable short-message settings", () => {
+		expect(getShortMessageRule()).toEqual({ limit: 5, length: 3, windowSeconds: 8 });
+		expect(getShortMessageRule({ fields: {
+			shortMessageLimit: { integerValue: "7" }, shortMessageLength: { integerValue: "4" },
+			shortMessageWindowSeconds: { integerValue: "10" }
+		} })).toEqual({ limit: 7, length: 4, windowSeconds: 10 });
+		expect(getShortMessageRule({ fields: {
+			shortMessageLimit: { integerValue: "0" }, shortMessageLength: { integerValue: "501" },
+			shortMessageWindowSeconds: { integerValue: "3601" }
+		} })).toEqual({ limit: 5, length: 3, windowSeconds: 8 });
+	});
+
+	it("flags the sixth short message, but not longer messages", async () => {
+		const limiter = env.PRESENCE.get(env.PRESENCE.idFromName(`short:test-${crypto.randomUUID()}`));
+		const record = (text) => limiter.recordMessage({
+			rateLimit: 100, rateWindowMs: 1000, text, textLength: Array.from(text).length,
+			duplicateLimit: 100, duplicateWindowMs: 60000,
+			shortLimit: 5, shortLength: 3, shortWindowMs: 8000
+		});
+		for (const text of ["a", "bb", "ccc", "d", "😀"]) expect((await record(text)).isSpam).toBe(false);
+		expect((await record("long")).isSpam).toBe(false);
+		expect(await record("ee")).toMatchObject({ isSpam: true, reason: "short" });
+	});
+
+	it("expires short-message counts independently and honors custom thresholds", async () => {
+		const limiter = env.PRESENCE.get(env.PRESENCE.idFromName(`short-window:test-${crypto.randomUUID()}`));
+		await runInDurableObject(limiter, async (_instance, state) => {
+			await state.storage.put("messages", [
+				{ at: Date.now() - 9000, text: "old", length: 3 },
+				{ at: Date.now() - 1000, text: "four", length: 4 }
+			]);
+		});
+		const record = (text) => limiter.recordMessage({
+			rateLimit: 100, rateWindowMs: 1000, text, textLength: text.length,
+			duplicateLimit: 100, duplicateWindowMs: 60000,
+			shortLimit: 2, shortLength: 4, shortWindowMs: 8000
+		});
+		expect((await record("a")).isSpam).toBe(false);
+		expect(await record("b")).toMatchObject({ isSpam: true, reason: "short" });
+	});
+
 	it("allows the configured number of messages, then flags the next one", async () => {
 		const limiter = env.PRESENCE.get(
 			env.PRESENCE.idFromName(`spam:test-${crypto.randomUUID()}`),

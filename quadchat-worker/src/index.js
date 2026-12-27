@@ -3,6 +3,7 @@ import { enforceWorkerRouteSession, requireWorkerSession, requireWorkerSessionRe
 import { verifyJinxMessage } from "./verify-jinx-message.js";
 import { advanceJinx, resolveJinx, countJinxMentions } from "./jinx.js";
 import { routeTextMessage } from "./message-service.js";
+import { sendCompanionMessage } from "./companion-message.js";
 import { releaseGoogleSlotKey } from "./alpha-gates.js";
 import { verifyFreshGoogleFirebaseCredential } from "./alpha-google-credential.js";
 import { getOrReserveGoogleSalt } from "./alpha-google-salt.js";
@@ -402,6 +403,19 @@ function getDuplicateMessageRule(settingsDoc) {
   };
 }
 
+export function getShortMessageRule(settingsDoc) {
+  const fields = settingsDoc?.fields;
+  const read = (key) => Number(fields?.[key]?.integerValue ?? fields?.[key]?.doubleValue);
+  const limit = read("shortMessageLimit");
+  const length = read("shortMessageLength");
+  const windowSeconds = read("shortMessageWindowSeconds");
+  return {
+    limit: Number.isInteger(limit) && limit >= 1 && limit <= 100 ? limit : 5,
+    length: Number.isInteger(length) && length >= 1 && length <= 500 ? length : 3,
+    windowSeconds: Number.isInteger(windowSeconds) && windowSeconds >= 1 && windowSeconds <= 3600 ? windowSeconds : 8
+  };
+}
+
 function normalizeMessageForDuplicateCheck(text) {
   return text.trim().toLocaleLowerCase().replace(/\s+/g, " ");
 }
@@ -414,7 +428,7 @@ export function getSpamMuteEscalation(level) {
   };
 }
 
-async function handleModerate(request, env, strict = false) {
+async function handleModerate(request, env, strict = false, verifiedUid = null) {
   const corsHeaders = getCorsHeaders(request);
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: corsHeaders });
@@ -423,16 +437,15 @@ async function handleModerate(request, env, strict = false) {
     return json({ error: "Method not allowed" }, 405, corsHeaders);
   }
 
-  const idToken = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-  if (!idToken) {
-    return json({ error: "Not authenticated" }, 401, corsHeaders);
-  }
-
-  let callerUid;
-  try {
-    callerUid = await verifyFirebaseIdToken(idToken);
-  } catch (err) {
-    return json({ error: `Unauthorized: ${err.message}` }, 401, corsHeaders);
+  let callerUid = verifiedUid;
+  if (!callerUid) {
+    const idToken = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+    if (!idToken) return json({ error: "Not authenticated" }, 401, corsHeaders);
+    try {
+      callerUid = await verifyFirebaseIdToken(idToken);
+    } catch (err) {
+      return json({ error: `Unauthorized: ${err.message}` }, 401, corsHeaders);
+    }
   }
 
   let body;
@@ -466,6 +479,7 @@ async function handleModerate(request, env, strict = false) {
   let spamMuteLevelResetHours = 1;
   let duplicateMessageLimit = 3;
   let duplicateMessageWindowSeconds = 60;
+  let shortMessageRule = getShortMessageRule();
   let spamMuteLevel = 0;
   if (account) {
     try {
@@ -479,6 +493,7 @@ async function handleModerate(request, env, strict = false) {
         callerData.isDeveloper?.booleanValue === true;
       ({ messageLimit: spamMessageLimit, windowSeconds: spamWindowSeconds, resetHours: spamMuteLevelResetHours } = getSpamRateLimit(settingsDoc));
       ({ limit: duplicateMessageLimit, windowSeconds: duplicateMessageWindowSeconds } = getDuplicateMessageRule(settingsDoc));
+      shortMessageRule = getShortMessageRule(settingsDoc);
       spamMuteLevel = Math.max(0, Math.min(
         SPAM_MUTE_DURATIONS.length - 1,
         Number(callerData.spamMuteLevel?.integerValue ?? callerData.spamMuteLevel?.doubleValue) || 0
@@ -498,8 +513,12 @@ async function handleModerate(request, env, strict = false) {
         rateLimit: spamMessageLimit,
         rateWindowMs: spamWindowSeconds * 1000,
         text: normalizeMessageForDuplicateCheck(text),
+        textLength: Array.from(text.trim()).length,
         duplicateLimit: duplicateMessageLimit,
-        duplicateWindowMs: duplicateMessageWindowSeconds * 1000
+        duplicateWindowMs: duplicateMessageWindowSeconds * 1000,
+        shortLimit: shortMessageRule.limit,
+        shortLength: shortMessageRule.length,
+        shortWindowMs: shortMessageRule.windowSeconds * 1000
       });
       isSpam = result.isSpam;
       var spamReason = result.reason;
@@ -511,7 +530,9 @@ async function handleModerate(request, env, strict = false) {
       const escalation = getSpamMuteEscalation(spamMuteLevel);
       try {
         await commitFirestoreWrites(account, [
-          buildSpamIncidentWrite(account, callerUid, text, channel, spamMessageLimit, spamWindowSeconds, spamReason),
+          buildSpamIncidentWrite(account, callerUid, text, channel,
+            spamReason === "short" ? shortMessageRule.limit : spamReason === "duplicate" ? duplicateMessageLimit : spamMessageLimit,
+            spamReason === "short" ? shortMessageRule.windowSeconds : spamReason === "duplicate" ? duplicateMessageWindowSeconds : spamWindowSeconds, spamReason),
           buildAutoMuteWrite(account, callerUid, escalation.ms, escalation.nextLevel)
         ]);
         return json({
@@ -931,20 +952,22 @@ async function handleCompanionAction(request, env) {
       return json({ sent: true }, 200, corsHeaders);
     }
     if (action !== "send_message" || typeof channel !== "string" || typeof text !== "string" || !text.trim() || text.length > 500) return json({ error: "invalid_action" }, 400, corsHeaders);
-    const sender = await readFirestoreDoc(account, "users", userId);
-    if (!sender || sender.fields?.banned?.booleanValue === true || sender.fields?.muted?.booleanValue === true) return json({ error: "message_not_allowed" }, 403, corsHeaders);
-    if (channel.startsWith("dm_")) {
-      const dm = await readFirestoreDoc(account, "dms", channel);
-      const participants = dm?.fields?.participants?.arrayValue?.values?.map((entry) => entry.stringValue) || [];
-      if (participants.length !== 2 || !participants.includes(userId)) return json({ error: "message_not_allowed" }, 403, corsHeaders);
-    } else if (!COMPANION_GROUP_CHANNELS.has(channel)) return json({ error: "message_not_allowed" }, 403, corsHeaders);
-    const messageId = crypto.randomUUID();
-    await commitFirestoreWrites(account, [{
-      update: { name: `${databasePath(account)}/documents/messages/${channel}/messages/${messageId}`, fields: { text: { stringValue: text.trim() }, userId: { stringValue: userId } } },
-      updateMask: { fieldPaths: ["text", "userId"] },
-      updateTransforms: [{ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }]
-    }]);
-    return json({ sent: true, messageId }, 200, corsHeaders);
+    const result = await sendCompanionMessage({ userId, channel, text }, {
+      readDocument: (collection, id) => readFirestoreDoc(account, collection, id),
+      documentName: (collection, id) => `${databasePath(account)}/documents/${collection}/${id}`,
+      commit: (writes) => commitFirestoreWrites(account, writes),
+      moderate: async (message, target, checkSpam) => {
+        const moderationRequest = new Request(request.url, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: message, channel: target, checkSpam })
+        });
+        const response = await handleModerate(moderationRequest, env, true, userId);
+        return response.ok ? response.json() : null;
+      }
+    });
+    return result.status === 200
+      ? json({ sent: true, messageId: result.messageId }, 200, corsHeaders)
+      : json({ error: result.error }, result.status, corsHeaders);
   } catch (error) { console.error("[COMPANION] action failed", error); return json({ error: "action_failed" }, 500, corsHeaders); }
 }
 
@@ -2739,16 +2762,19 @@ export class PresenceServer extends DurableObject {
     }
   }
 
-  async recordMessage({ rateLimit, rateWindowMs, text, duplicateLimit, duplicateWindowMs }) {
+  async recordMessage({ rateLimit, rateWindowMs, text, textLength, duplicateLimit, duplicateWindowMs, shortLimit = 5, shortLength = 3, shortWindowMs = 8000 }) {
     const now = Date.now();
     const entries = (await this.ctx.storage.get("messages") || [])
-      .filter((entry) => entry && Number.isFinite(entry.at) && entry.at > now - Math.max(rateWindowMs, duplicateWindowMs));
-    entries.push({ at: now, text });
+      .filter((entry) => entry && Number.isFinite(entry.at) && entry.at > now - Math.max(rateWindowMs, duplicateWindowMs, shortWindowMs));
+    entries.push({ at: now, text, length: textLength ?? Array.from(text).length });
     await this.ctx.storage.put("messages", entries);
 
     const rateCount = entries.filter((entry) => entry.at > now - rateWindowMs).length;
     const duplicateCount = entries.filter((entry) => entry.text === text && entry.at > now - duplicateWindowMs).length;
+    const shortCount = entries.filter((entry) => entry.at > now - shortWindowMs &&
+      (entry.length ?? Array.from(entry.text || "").length) <= shortLength).length;
     if (duplicateCount > duplicateLimit) return { isSpam: true, reason: "duplicate" };
+    if ((textLength ?? Array.from(text).length) <= shortLength && shortCount > shortLimit) return { isSpam: true, reason: "short" };
     return { isSpam: rateCount > rateLimit, reason: "spam" };
   }
 

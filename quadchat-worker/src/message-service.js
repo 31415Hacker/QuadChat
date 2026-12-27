@@ -28,7 +28,7 @@ function fail(status, message) {
   throw Object.assign(new Error(message), { status, publicMessage: true });
 }
 
-function activeProfile(fields, now) {
+export function activeProfile(fields, now) {
   if (!fields || fields.banned?.booleanValue === true) return false;
   if (fields.jinxMuted?.booleanValue === true) return false;
   if (fields.muted?.booleanValue !== true) return true;

@@ -228,6 +228,7 @@ export default function SettingsPage({
   setSpamWindowSeconds,
   setSpamMuteLevelResetHours,
   setDuplicateMessageLimit,
+  setShortMessageSetting,
   setDuplicateMessageWindowSeconds,
   magicLinkEmail,
   setMagicLinkEmail,
@@ -1495,6 +1496,18 @@ export default function SettingsPage({
             <label className="settings-number-row" htmlFor="duplicate-message-window">
               <span>Same-message window (seconds)</span>
               <input id="duplicate-message-window" min="1" max="3600" onChange={(event) => setDuplicateMessageWindowSeconds(event.target.value)} type="number" value={appSettings.duplicateMessageWindowSeconds} />
+            </label>
+            <label className="settings-number-row" htmlFor="short-message-limit">
+              <span>Short messages allowed</span>
+              <input id="short-message-limit" min="1" max="100" onChange={(event) => setShortMessageSetting("shortMessageLimit", event.target.value, 5, 100)} type="number" value={appSettings.shortMessageLimit} />
+            </label>
+            <label className="settings-number-row" htmlFor="short-message-length">
+              <span>Short message length (characters or fewer)</span>
+              <input id="short-message-length" min="1" max="500" onChange={(event) => setShortMessageSetting("shortMessageLength", event.target.value, 3, 500)} type="number" value={appSettings.shortMessageLength} />
+            </label>
+            <label className="settings-number-row" htmlFor="short-message-window">
+              <span>Short message window (seconds)</span>
+              <input id="short-message-window" min="1" max="3600" onChange={(event) => setShortMessageSetting("shortMessageWindowSeconds", event.target.value, 8, 3600)} type="number" value={appSettings.shortMessageWindowSeconds} />
             </label>
           </div>
         </Dialog>
