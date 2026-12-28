@@ -38,3 +38,22 @@ export function playDmReceiveSound() {
   dmAudio.currentTime = 0;
   dmAudio.play().catch(() => {});
 }
+
+let tickAudioContext;
+export function playInChannelTick() {
+  try {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return;
+    const context = tickAudioContext ||= new AudioContextClass();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.frequency.value = 720;
+    gain.gain.setValueAtTime(Math.min(messageVolume, 0.12), context.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.05);
+    oscillator.connect(gain).connect(context.destination);
+    oscillator.start();
+    oscillator.stop(context.currentTime + 0.05);
+  } catch {
+    // Audio may be unavailable until the browser receives user interaction.
+  }
+}

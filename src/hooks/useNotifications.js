@@ -25,7 +25,8 @@ export function useNotifications({ activeChannel, onOpenChannel }) {
       channelLabel,
       senderName,
       body,
-      id
+      id,
+      showToast = true
     }) => {
       const notificationId =
         id ||
@@ -47,7 +48,7 @@ export function useNotifications({ activeChannel, onOpenChannel }) {
           ...prev
         ].slice(0, 100)
       );
-      if (document.visibilityState === "visible" && !toastIdsRef.current.has(notificationId)) {
+      if (showToast && document.visibilityState === "visible" && !toastIdsRef.current.has(notificationId)) {
         toastIdsRef.current.add(notificationId);
         setInAppToasts((prev) =>
           [...prev, { id: notificationId, type, channelId, channelLabel, senderName, body }].slice(-3)

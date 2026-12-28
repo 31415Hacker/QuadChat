@@ -4,6 +4,7 @@ import { verifyJinxMessage } from "./verify-jinx-message.js";
 import { advanceJinx, resolveJinx, countJinxMentions } from "./jinx.js";
 import { routeTextMessage } from "./message-service.js";
 import { sendCompanionMessage } from "./companion-message.js";
+import { validPushRegistration, savePushRegistration, removePushRegistration, sendMobilePushes } from "./mobile-push.js";
 import { releaseGoogleSlotKey } from "./alpha-gates.js";
 import { verifyFreshGoogleFirebaseCredential } from "./alpha-google-credential.js";
 import { getOrReserveGoogleSalt } from "./alpha-google-salt.js";
@@ -24,6 +25,7 @@ const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const FIREBASE_SERVER_SCOPES = [
   "https://www.googleapis.com/auth/cloud-platform",
   "https://www.googleapis.com/auth/firebase.database",
+  "https://www.googleapis.com/auth/firebase.messaging",
   "https://www.googleapis.com/auth/userinfo.email"
 ].join(" ");
 const FIRESTORE_BASE = "https://firestore.googleapis.com/v1";
@@ -162,6 +164,46 @@ async function readFirestoreDoc(account, collection, docId, fieldMask = null) {
     throw new Error(`Firestore read failed: ${response.status} ${text}`);
   }
   return response.json();
+}
+
+async function readFirestoreUserProfiles(account, userIds) {
+  const prefix = `${databasePath(account)}/documents/users/`;
+  const response = await fetch(`${FIRESTORE_BASE}/${databasePath(account)}/documents:batchGet`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${await getAccessToken(account)}` },
+    body: JSON.stringify({
+      documents: userIds.map((uid) => `${prefix}${uid}`),
+      mask: { fieldPaths: ["displayName", "doNotDisturb", "banned"] }
+    })
+  });
+  if (!response.ok) throw new Error(`Firestore profile batch failed: ${response.status}`);
+  const result = new Map();
+  for (const item of await response.json()) {
+    if (item.found?.name?.startsWith(prefix)) result.set(item.found.name.slice(prefix.length), item.found);
+  }
+  return result;
+}
+
+async function readNotificationPreferences(account, userIds) {
+  const prefix = `${databasePath(account)}/documents/users/`;
+  const suffix = "/settings/preferences";
+  const response = await fetch(`${FIRESTORE_BASE}/${databasePath(account)}/documents:batchGet`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${await getAccessToken(account)}` },
+    body: JSON.stringify({
+      documents: userIds.map((uid) => `${prefix}${uid}${suffix}`),
+      mask: { fieldPaths: ["preferences.notificationPreviews", "preferences.conversationNotifications", "preferences.notificationsEnabled", "preferences.dmSoundsEnabled", "preferences.groupSoundsEnabled"] }
+    })
+  });
+  if (!response.ok) throw new Error(`Firestore notification settings batch failed: ${response.status}`);
+  const result = new Map();
+  for (const item of await response.json()) {
+    const document = item.found;
+    if (document?.name?.startsWith(prefix) && document.name.endsWith(suffix)) {
+      result.set(document.name.slice(prefix.length, -suffix.length), document.fields?.preferences?.mapValue?.fields || {});
+    }
+  }
+  return result;
 }
 
 async function commitFirestoreWrites(account, writes) {
@@ -866,17 +908,45 @@ async function handleCompanionDevices(request, env) {
 async function handleCompanionPreferences(request, env) {
   const corsHeaders = getCorsHeaders(request);
   try {
-    const userId = await verifyFirebaseIdToken(requireBearer(request));
+    const { uid: userId } = await requireWorkerActiveSession(request, env);
     const preferences = await request.json();
     const validSelection = (selection, allowed) => selection && allowed.includes(selection.kind) && (selection.kind !== "custom" || typeof selection.customDataUrl === "string" && selection.customDataUrl.length <= 2_000_000);
-    if (!validSelection(preferences.messageSound, ["android", "discord", "custom"]) || !validSelection(preferences.callSound, ["default", "samsung", "iphone", "custom"]) || !Number.isFinite(preferences.messageVolume) || !Number.isFinite(preferences.ringtoneVolume)) return json({ error: "invalid_preferences" }, 400, corsHeaders);
+    const modes = preferences.conversationNotifications;
+    const validModes = modes === undefined || (modes && typeof modes === "object" && !Array.isArray(modes) &&
+      Object.entries(modes).length <= 500 && Object.entries(modes).every(([channel, mode]) =>
+        /^[A-Za-z0-9_-]{1,128}$/.test(channel) && ["all", "mentions", "muted"].includes(mode)));
+    if (!validSelection(preferences.messageSound, ["android", "discord", "custom"]) || !validSelection(preferences.callSound, ["default", "samsung", "iphone", "custom"]) ||
+        !Number.isFinite(preferences.messageVolume) || !Number.isFinite(preferences.ringtoneVolume) || !validModes ||
+        (preferences.notificationPreviews !== undefined && typeof preferences.notificationPreviews !== "boolean") ||
+        (preferences.doNotDisturb !== undefined && typeof preferences.doNotDisturb !== "boolean")) return json({ error: "invalid_preferences" }, 400, corsHeaders);
     const relay = env.COMPANION_RELAY.get(env.COMPANION_RELAY.idFromName(userId));
     await relay.setPreferences(preferences);
     return json({ saved: true }, 200, corsHeaders);
   } catch { return json({ error: "authorization_required" }, 401, corsHeaders); }
 }
 
-async function handleCompanionAction(request, env) {
+async function handleMobilePushSubscription(request, env) {
+  const headers = getCorsHeaders(request);
+  try {
+    const { uid, sessionId } = await requireWorkerActiveSession(request, env);
+    if (Number(request.headers.get("Content-Length") || 0) > 8192) return json({ error: "invalid_subscription" }, 400, headers);
+    const { deviceId, token } = await request.json();
+    if (request.method === "POST" && !validPushRegistration(deviceId, token)) return json({ error: "invalid_subscription" }, 400, headers);
+    if (request.method === "DELETE" && !validPushRegistration(deviceId, "a".repeat(20))) return json({ error: "invalid_subscription" }, 400, headers);
+    const relay = env.COMPANION_RELAY.get(env.COMPANION_RELAY.idFromName(uid));
+    try {
+      if (request.method === "POST") await relay.registerMobilePush({ userId: uid, sessionId, deviceId, token });
+      else await relay.unregisterMobilePush(deviceId, sessionId);
+    } finally {
+      relay[Symbol.dispose]?.();
+    }
+    return json({ ok: true }, 200, headers);
+  } catch (error) {
+    return json({ error: error?.status === 401 ? "authorization_required" : "subscription_unavailable" }, error?.status === 401 ? 401 : 503, headers);
+  }
+}
+
+async function handleCompanionAction(request, env, ctx) {
   const corsHeaders = getCorsHeaders(request);
   try {
     const { userId, deviceId, token, action, channel, text } = await request.json();
@@ -965,9 +1035,12 @@ async function handleCompanionAction(request, env) {
         return response.ok ? response.json() : null;
       }
     });
-    return result.status === 200
-      ? json({ sent: true, messageId: result.messageId }, 200, corsHeaders)
-      : json({ error: result.error }, result.status, corsHeaders);
+    if (result.status === 200) {
+      ctx.waitUntil(notifyCompanionMessageRecipients(env, account, userId, channel, result.messageId)
+        .catch((error) => console.error("[COMPANION] Message notification unavailable:", error?.message)));
+      return json({ sent: true, messageId: result.messageId }, 200, corsHeaders);
+    }
+    return json({ error: result.error }, result.status, corsHeaders);
   } catch (error) { console.error("[COMPANION] action failed", error); return json({ error: "action_failed" }, 500, corsHeaders); }
 }
 
@@ -1087,25 +1160,119 @@ async function handleCompanionCallAvailability(request, env) {
   }
 }
 
+export function applyCompanionNotificationPreferences(event, preferences = {}) {
+  // Message policy and preview are read from the recipient's account settings
+  // immediately before dispatch; a stale device cache must not override them.
+  if (event.type === "message" && event.policyAuthoritative === true) return event;
+  if ((event.type === "message" || event.type === "incoming_call") && preferences.doNotDisturb === true) return null;
+  if (event.type !== "message") return event;
+  const mode = preferences.conversationNotifications?.[event.channel] || "all";
+  if (mode === "muted" || (mode === "mentions" && event.mentioned !== true)) return null;
+  return preferences.notificationPreviews === false ? { ...event, text: "New message" } : event;
+}
+
 export async function deliverCompanionAlert(env, userId, event) {
   const presence = env.PRESENCE.get(env.PRESENCE.idFromName("global-presence"));
   let browserOnline = false;
+  let browserFocused = false;
   try {
-    browserOnline = await presence.isUserOnline(userId);
+    const state = await presence.notificationPresence(userId);
+    browserOnline = state.online;
+    browserFocused = state.focused;
   } catch (error) {
     // Prefer a possible duplicate over silently losing an offline alert.
     console.error("[COMPANION] Browser presence unavailable", error);
   } finally {
     presence[Symbol.dispose]?.();
   }
-  if (browserOnline) return false;
+  if (browserFocused) return false;
   const relay = env.COMPANION_RELAY.get(env.COMPANION_RELAY.idFromName(userId));
   try {
-    await relay.deliver(event);
+    const deliveries = [];
+    if (!browserOnline) deliveries.push(relay.deliver(event));
+    if (event.type === "message") deliveries.push(relay.deliverMobilePush(event));
+    const results = await Promise.allSettled(deliveries);
+    for (const result of results) {
+      if (result.status === "rejected") console.error("[COMPANION] Notification delivery failed", result.reason);
+    }
   } finally {
     relay[Symbol.dispose]?.();
   }
-  return true;
+  return !browserOnline;
+}
+
+export function buildMessageAlert(senderProfile, recipient, settings, channel, messageId, message) {
+  if (!recipient || recipient.fields?.banned?.booleanValue === true || recipient.fields?.doNotDisturb?.booleanValue === true) return null;
+  const text = message.fields?.encrypted ? "New message" : message.fields?.isFile?.booleanValue === true
+    ? "Sent a file."
+    : message.fields?.text?.stringValue || (message.fields?.attachments?.arrayValue?.values?.length ? "Sent an attachment." : "Sent a message.");
+  const normalize = (value) => value.trim().replace(/^@/, "").replace(/[.,!?;:)\]}"'…]+$/, "").toLowerCase();
+  const name = recipient.fields?.displayName?.stringValue || "";
+  const recipientId = recipient.name?.split("/").pop();
+  const replyUserId = message.fields?.replyTo?.mapValue?.fields?.userId?.stringValue;
+  const mentioned = !message.fields?.encrypted && (
+    Boolean(recipientId && replyUserId === recipientId) ||
+    Boolean(name && text.split(/\s+/).some((part) => part.startsWith("@") && normalize(part) === normalize(name)))
+  );
+  const mode = settings.conversationNotifications?.mapValue?.fields?.[channel]?.stringValue || "all";
+  if (mode === "muted" || (mode === "mentions" && !mentioned)) return null;
+  const preview = settings.notificationPreviews?.booleanValue !== false;
+  const silent = (channel.startsWith("dm_") ? settings.dmSoundsEnabled : settings.groupSoundsEnabled)?.booleanValue === false;
+  return {
+    type: "message", channel, messageId, senderName: senderProfile?.fields?.displayName?.stringValue || "Someone",
+    senderAvatar: senderProfile?.fields?.photoURL?.stringValue || "",
+    mentioned, text: preview ? text.slice(0, 500) : "New message",
+    mobilePushEnabled: settings.notificationsEnabled?.booleanValue === true,
+    silent, policyAuthoritative: true, createdAt: Date.now()
+  };
+}
+
+async function deliverMessageAlerts(env, account, senderId, channel, messageId, message, recipients) {
+  const senderProfile = await readFirestoreDoc(account, "users", senderId);
+  for (let start = 0; start < recipients.length; start += 100) {
+    const batch = recipients.slice(start, start + 100);
+    const [recipientProfiles, recipientSettings] = await Promise.all([
+      readFirestoreUserProfiles(account, batch), readNotificationPreferences(account, batch)
+    ]);
+    await Promise.all(batch.map(async (recipientId) => {
+      const recipient = recipientProfiles.get(recipientId);
+      const settings = recipientSettings.get(recipientId) || {};
+      const event = buildMessageAlert(senderProfile, recipient, settings, channel, messageId, message);
+      if (event) await deliverCompanionAlert(env, recipientId, event);
+    }));
+  }
+}
+
+async function notifyCompanionMessageRecipients(env, account, senderId, channel, messageId) {
+  const message = await readFirestoreDoc(account, `messages/${channel}/messages`, messageId);
+  if (!message || message.fields?.userId?.stringValue !== senderId) return;
+  let recipients;
+  if (channel.startsWith("dm_")) {
+    const dm = await readFirestoreDoc(account, "dms", channel);
+    const participants = dm?.fields?.participants?.arrayValue?.values?.map((entry) => entry.stringValue) || [];
+    recipients = participants.length === 2 && participants.includes(senderId)
+      ? participants.filter((uid) => uid !== senderId) : [];
+  } else if (COMPANION_GROUP_CHANNELS.has(channel)) {
+    recipients = [];
+    let pageToken = "";
+    do {
+      const params = new URLSearchParams({ pageSize: "300", "mask.fieldPaths": "banned" });
+      if (pageToken) params.set("pageToken", pageToken);
+      const response = await fetch(`${FIRESTORE_BASE}/${databasePath(account)}/documents/users?${params}`, {
+        headers: { Authorization: `Bearer ${await getAccessToken(account)}` }
+      });
+      if (!response.ok) throw new Error(`Recipient listing failed: ${response.status}`);
+      const page = await response.json();
+      for (const profile of page.documents || []) {
+        const uid = profile.name?.split("/").pop();
+        if (uid && uid !== senderId && profile.fields?.banned?.booleanValue !== true) recipients.push(uid);
+      }
+      pageToken = page.nextPageToken || "";
+    } while (pageToken);
+  } else {
+    return;
+  }
+  if (recipients.length) await deliverMessageAlerts(env, account, senderId, channel, messageId, message, recipients);
 }
 
 async function handleCompanionNotify(request, env) {
@@ -1130,10 +1297,15 @@ async function handleCompanionNotify(request, env) {
       const response = await fetch(`https://${account.project_id}-default-rtdb.firebaseio.com/calls/${encodeURIComponent(callKey)}.json`, { headers: { Authorization: `Bearer ${accessToken}` } });
       const call = response.ok ? await response.json() : null;
       if (!call || call.callerId !== senderId || call.calleeId !== targetUserId || call.status !== "calling") return json({ error: "notification_not_authorized" }, 403, corsHeaders);
+      const recipient = await readFirestoreDoc(account, "users", targetUserId);
+      if (recipient?.fields?.doNotDisturb?.booleanValue === true) return json({ delivered: false }, 200, corsHeaders);
       await deliverCompanionAlert(env, targetUserId, { type: "incoming_call", callKey, createdAt: Date.now() });
       return json({ delivered: true }, 200, corsHeaders);
     }
-    if (type !== "message" || typeof channel !== "string" || typeof messageId !== "string" || messageId.length > 256 || !Array.isArray(targetUserIds) || targetUserIds.length < 1 || targetUserIds.length > 100 || targetUserIds.some((userId) => typeof userId !== "string" || userId.length > 256)) {
+    if (type !== "message" || typeof channel !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(channel) ||
+        typeof messageId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(messageId) ||
+        !Array.isArray(targetUserIds) || targetUserIds.length < 1 || targetUserIds.length > 100 ||
+        targetUserIds.some((userId) => typeof userId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(userId))) {
       return json({ error: "invalid_notification_event" }, 400, corsHeaders);
     }
     const message = await readFirestoreDoc(account, `messages/${channel}/messages`, messageId);
@@ -1145,12 +1317,7 @@ async function handleCompanionNotify(request, env) {
     const participants = isDm ? (await readFirestoreDoc(account, "dms", channel))?.fields?.participants?.arrayValue?.values?.map((entry) => entry.stringValue).filter((value) => typeof value === "string") || [] : [];
     const recipients = [...new Set(targetUserIds)].filter((userId) => userId !== senderId && (!isDm || participants.length === 2 && participants.includes(userId) && participants.includes(senderId)));
     if (recipients.length === 0) return json({ error: "notification_not_authorized" }, 403, corsHeaders);
-    const senderProfile = await readFirestoreDoc(account, "users", senderId);
-    const senderName = senderProfile?.fields?.displayName?.stringValue || "Someone";
-    const text = message.fields?.text?.stringValue || (message.fields?.attachments?.arrayValue?.values?.length ? "Sent an attachment." : "Sent a message.");
-    await Promise.all(recipients.map(async (recipientId) => {
-      await deliverCompanionAlert(env, recipientId, { type: "message", channel, senderName, text: text.slice(0, 500), createdAt: Date.now() });
-    }));
+    await deliverMessageAlerts(env, account, senderId, channel, messageId, message, recipients);
     return json({ delivered: true }, 200, corsHeaders);
   } catch {
     return json({ error: "authorization_required" }, 401, corsHeaders);
@@ -2129,7 +2296,7 @@ export default {
       }
     }
 
-    if (request.method === "OPTIONS" && (url.pathname.startsWith("/companion/") || url.pathname.startsWith("/rich-presence/") || url.pathname.startsWith("/browser-extension/"))) {
+    if (request.method === "OPTIONS" && (url.pathname.startsWith("/companion/") || url.pathname.startsWith("/mobile-push/") || url.pathname.startsWith("/rich-presence/") || url.pathname.startsWith("/browser-extension/"))) {
       return new Response(null, { status: 204, headers: getCorsHeaders(request) });
     }
     if (request.method === "POST" && url.pathname === "/companion/authorize") {
@@ -2154,7 +2321,8 @@ export default {
       return handleCompanionPrivateCallHandoff(request, env);
     }
     if (request.method === "PUT" && url.pathname === "/companion/preferences") return handleCompanionPreferences(request, env);
-    if (request.method === "POST" && url.pathname === "/companion/action") return handleCompanionAction(request, env);
+    if (["POST", "DELETE"].includes(request.method) && url.pathname === "/mobile-push/subscription") return handleMobilePushSubscription(request, env);
+    if (request.method === "POST" && url.pathname === "/companion/action") return handleCompanionAction(request, env, ctx);
     if (request.method === "POST" && url.pathname === "/companion/rich-presence") return handleCompanionRichPresence(request, env);
     if (request.method === "POST" && url.pathname === "/companion/afk") return handleCompanionAfk(request, env);
     if ((request.method === "GET" || request.method === "PUT") && url.pathname === "/rich-presence/privacy") return handleRichPresencePrivacy(request, env);
@@ -2523,10 +2691,53 @@ export class CompanionRelay extends DurableObject {
     }));
   }
 
+  async registerMobilePush(registration) {
+    await savePushRegistration(this.ctx.storage, registration);
+  }
+
+  async unregisterMobilePush(deviceId, sessionId) {
+    await removePushRegistration(this.ctx.storage, deviceId, sessionId);
+  }
+
+  async deliverMobilePush(event) {
+    if (event.mobilePushEnabled !== true) return { delivered: 0 };
+    const preferences = await this.ctx.storage.get("preferences") || {};
+    event = applyCompanionNotificationPreferences(event, preferences);
+    if (!event) return { delivered: 0 };
+    const account = parseServiceAccount(this.env.FIREBASE_SERVICE_ACCOUNT_KEY);
+    const delivered = await sendMobilePushes(this.ctx.storage, event, {
+      validateSession: (uid, sessionId) => requireWorkerSessionRecord(uid, sessionId, sessionReaders(this.env)),
+      send: async (token, message) => {
+        const response = await fetch(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(account.project_id)}/messages:send`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${await getAccessToken(account)}` },
+          body: JSON.stringify({ message: {
+            token,
+            data: {
+              type: "message", channel: message.channel || "", messageId: message.messageId || "",
+              senderName: message.senderName || "Someone", body: message.text || "New message",
+              icon: message.senderAvatar || "", silent: message.silent ? "true" : "false"
+            },
+            webpush: { headers: { TTL: "60" } }
+          } })
+        });
+        if (response.ok) return "sent";
+        console.warn("[MOBILE PUSH] Firebase delivery failed:", response.status);
+        const body = await response.json().catch(() => ({}));
+        return body?.error?.details?.some((item) => item.errorCode === "UNREGISTERED") ? "invalid" : "unavailable";
+      }
+    });
+    return { delivered };
+  }
+
   async deliver(event) {
+    const preferences = await this.ctx.storage.get("preferences") || {};
+    event = applyCompanionNotificationPreferences(event, preferences);
+    if (!event) return { delivered: 0 };
     const payload = JSON.stringify(event);
     let delivered = 0;
     for (const socket of this.ctx.getWebSockets()) {
+      if (!socket.deserializeAttachment()?.deviceId) continue;
       try {
         socket.send(payload);
         delivered += 1;
@@ -2542,7 +2753,10 @@ export class CompanionRelay extends DurableObject {
   async setPreferences(preferences) {
     await this.ctx.storage.put("preferences", preferences);
     const payload = JSON.stringify({ type: "preferences", preferences });
-    for (const socket of this.ctx.getWebSockets()) { try { socket.send(payload); } catch {} }
+    for (const socket of this.ctx.getWebSockets()) {
+      if (!socket.deserializeAttachment()?.deviceId) continue;
+      try { socket.send(payload); } catch {}
+    }
   }
 
   async getServerAddressPrivacy() {
@@ -2724,6 +2938,12 @@ export class PresenceServer extends DurableObject {
     return this.getSessions().some(({ session }) => session.userId === userId);
   }
 
+  notificationPresence(userId) {
+    const sessions = this.getSessions().filter(({ session }) => session.userId === userId);
+    // Older web clients don't report focus. Preserve their existing behavior.
+    return { online: sessions.length > 0, focused: sessions.some(({ session }) => session.notificationFocused !== false) };
+  }
+
   async getJinxPresenceSnapshot() {
     const onlineUsers = [...new Set(this.getSessions().map(({ session }) => session.userId))];
     const afk = await this.activeAfk();
@@ -2804,14 +3024,19 @@ export class PresenceServer extends DurableObject {
         return;
       }
       const now = Date.now();
+      let focus;
+      try {
+        const data = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message));
+        if (data?.type === "notification_focus" && typeof data.focused === "boolean") focus = data.focused;
+      } catch {}
       const recentMessages = (session.messageTimestamps || []).filter((timestamp) => now - timestamp < 60000);
-      if (recentMessages.length >= MAX_MESSAGES_PER_MINUTE) {
+      if (recentMessages.length >= (focus === undefined ? MAX_MESSAGES_PER_MINUTE : 60)) {
         webSocket.close(1008, "Presence message rate limit exceeded");
         await this.handleDisconnect(webSocket, session);
         return;
       }
       recentMessages.push(now);
-      webSocket.serializeAttachment({ ...session, lastPing: now, messageTimestamps: recentMessages, sessionCheckAt: now + PRESENCE_SESSION_CHECK_MS });
+      webSocket.serializeAttachment({ ...session, ...(focus === undefined ? {} : { notificationFocused: focus }), lastPing: now, messageTimestamps: recentMessages, sessionCheckAt: now + PRESENCE_SESSION_CHECK_MS });
       return;
     }
 
@@ -2831,7 +3056,7 @@ export class PresenceServer extends DurableObject {
       }
 
       const now = Date.now();
-      webSocket.serializeAttachment({ userId, sessionId, lastPing: now, messageTimestamps: [], sessionCheckAt: now + PRESENCE_SESSION_CHECK_MS });
+      webSocket.serializeAttachment({ userId, sessionId, notificationFocused: typeof data.focused === "boolean" ? data.focused : true, lastPing: now, messageTimestamps: [], sessionCheckAt: now + PRESENCE_SESSION_CHECK_MS });
       await this.ensurePresenceAlarm(now + PRESENCE_SESSION_CHECK_MS);
       await this.cancelPendingOffline(userId);
       this.broadcast({ type: "presence", userId, status: "online" });

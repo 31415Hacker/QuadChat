@@ -188,6 +188,11 @@ export default function SettingsPage({
   setReduceMotion,
   toggleNotifications,
   notificationsEnabled,
+  notificationPreviews,
+  setNotificationPreviews,
+  conversationNotificationLabel,
+  conversationNotificationMode,
+  setConversationNotificationMode,
   doNotDisturb,
   setDoNotDisturb,
   showVersionInHeader,
@@ -875,8 +880,32 @@ export default function SettingsPage({
                 </section>
                 <section className="settings-section-box">
                   <div>
+                    <h3>Message notification previews</h3>
+                    <p>Show message content in system notifications when available.</p>
+                  </div>
+                  <label className="toggle-row">
+                    <input checked={notificationPreviews} onChange={(event) => setNotificationPreviews(event.target.checked)} type="checkbox" />
+                    <span>{notificationPreviews ? "On" : "Off"}</span>
+                  </label>
+                </section>
+                <section className="settings-section-box">
+                  <div>
+                    <h3>Current conversation notifications</h3>
+                    <p>Notification preference for {conversationNotificationLabel}.</p>
+                  </div>
+                  <label className="toggle-row">
+                    <span>Messages</span>
+                    <select value={conversationNotificationMode} onChange={(event) => setConversationNotificationMode(event.target.value)}>
+                      <option value="all">All messages</option>
+                      <option value="mentions">Only @mentions and replies</option>
+                      <option value="muted">Muted</option>
+                    </select>
+                  </label>
+                </section>
+                <section className="settings-section-box">
+                  <div>
                     <h3>Do not disturb</h3>
-                    <p>Friends who call you will be told that you have enabled do not disturb. You will not receive an incoming-call alert.</p>
+                    <p>Suppress notification sounds and popups across your sessions, including incoming-call alerts.</p>
                   </div>
                   <label className="toggle-row">
                     <input checked={doNotDisturb} onChange={(event) => setDoNotDisturb(event.target.checked)} type="checkbox" />

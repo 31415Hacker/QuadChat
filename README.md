@@ -1,5 +1,22 @@
 # QuadChat
 
+## Mobile notifications
+
+Closed-app mobile notifications use Firebase Cloud Messaging (FCM). In Firebase
+Console, open Project settings → Cloud Messaging → Web Push certificates and
+generate or select a certificate. Set its **public** key as
+`VITE_FIREBASE_VAPID_KEY` in the web deployment; never put the private key in
+the client. Enable the FCM Registration API and Cloud Messaging API for the
+Firebase project, and allow the Worker's existing Firebase service account to
+send messages. Rebuild the web app after configuring the public key.
+
+Members must allow notifications in QuadChat and in their browser. On iOS,
+Web Push requires adding QuadChat to the Home Screen and opening it from there.
+Web Push delivery depends on the browser and device notification settings.
+Encrypted messages are delivered to a closed app without their contents; in
+mentions-only mode, encrypted messages are suppressed when the companion
+cannot verify a mention.
+
 ## Message formatting shortcuts
 
 In the message composer, select text and use a shortcut to wrap it in formatting.

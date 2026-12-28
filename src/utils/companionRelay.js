@@ -20,11 +20,13 @@ export async function notifyPairedMessageDevices(firebaseUser, channel, messageI
   if (!baseUrl) return;
   try {
     const idToken = await firebaseUser.getIdToken();
-    for (let start = 0; start < targetUserIds.length; start += 100) {
+    // Each recipient requires a Firestore profile read in the Worker; keep
+    // each request below Workers Free's external subrequest limit.
+    for (let start = 0; start < targetUserIds.length; start += 20) {
       const response = await fetch(`${baseUrl}/companion/notify`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
-        body: JSON.stringify({ type: "message", channel, messageId, targetUserIds: targetUserIds.slice(start, start + 100) })
+        body: JSON.stringify({ type: "message", channel, messageId, targetUserIds: targetUserIds.slice(start, start + 20) })
       });
       if (!response.ok) console.warn("[COMPANION] Message relay rejected:", response.status);
     }

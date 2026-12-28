@@ -1,5 +1,6 @@
 import { DEFAULT_NOISE_MODE, normalizeNoiseMode } from "./noiseSuppression.js";
 import { DEFAULT_AFK_MINUTES, normalizeAfkMinutes } from "./afkSettings.js";
+import { normalizeConversationNotificationModes } from "./notificationRouting.js";
 
 export const USER_SETTINGS_MIGRATION_VERSION = 1;
 
@@ -28,9 +29,11 @@ export function readLegacyUserSettings() {
     showSidebarSeconds: localStorage.getItem("quadchat-show-sidebar-seconds") === "true",
     uiScale: number(storedScale, 100, 50, 100),
     notificationsEnabled: localStorage.getItem("quadchat:notificationsEnabled") === "true",
+    notificationPreviews: true,
+    conversationNotifications: {},
     noiseMode: normalizeNoiseMode(localStorage.getItem("quadchat-noise-mode")),
     dmSoundsEnabled: localStorage.getItem("quadchat-dm-sound-enabled") !== "false",
-    groupSoundsEnabled: localStorage.getItem("quadchat-group-sound-enabled") === "true",
+    groupSoundsEnabled: localStorage.getItem("quadchat-group-sound-enabled") !== "false",
     messageSoundVolume: number(storedMessageVolume, 0.2, 0, 1),
     ringtoneVolume: number(storedRingtoneVolume, 0.2, 0, 1),
     afkMinutes: DEFAULT_AFK_MINUTES,
@@ -53,9 +56,11 @@ export function normalizeUserSettings(value = {}) {
     showSidebarSeconds: boolean(value.showSidebarSeconds, false),
     uiScale: number(value.uiScale, 100, 50, 100),
     notificationsEnabled: boolean(value.notificationsEnabled, false),
+    notificationPreviews: boolean(value.notificationPreviews, true),
+    conversationNotifications: normalizeConversationNotificationModes(value.conversationNotifications),
     noiseMode: normalizeNoiseMode(value.noiseMode || DEFAULT_NOISE_MODE),
     dmSoundsEnabled: boolean(value.dmSoundsEnabled, true),
-    groupSoundsEnabled: boolean(value.groupSoundsEnabled, false),
+    groupSoundsEnabled: boolean(value.groupSoundsEnabled, true),
     messageSoundVolume: number(value.messageSoundVolume, 0.2, 0, 1),
     ringtoneVolume: number(value.ringtoneVolume, 0.2, 0, 1),
     afkMinutes: normalizeAfkMinutes(value.afkMinutes),

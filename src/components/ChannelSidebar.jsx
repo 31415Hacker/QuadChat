@@ -8,6 +8,7 @@ export default function ChannelSidebar({
   dmChannels,
   profiles,
   sessionUserId,
+  conversationUnread = {},
   setShowNewDm
 }) {
   const activeChannelLabel = CHANNELS.find((channel) => channel.id === activeChannel)?.label ||
@@ -45,6 +46,8 @@ export default function ChannelSidebar({
               <Lightbulb size={18} />
             )}
             <span>{channel.label}</span>
+            {conversationUnread[channel.id]?.mentions > 0 ? <span className="channel-mention-badge" aria-label={`${conversationUnread[channel.id].mentions} mentions`}>@{conversationUnread[channel.id].mentions}</span>
+              : conversationUnread[channel.id]?.count > 0 ? <span className="channel-unread-dot" aria-label="Unread messages" /> : null}
           </button>
         ))}
         <button
@@ -83,6 +86,8 @@ export default function ChannelSidebar({
                     )}
                   </span>
                   <span>{partnerName}</span>
+                  {conversationUnread[dm.id]?.mentions > 0 ? <span className="channel-mention-badge" aria-label={`${conversationUnread[dm.id].mentions} mentions`}>@{conversationUnread[dm.id].mentions}</span>
+                    : conversationUnread[dm.id]?.count > 0 ? <span className="channel-unread-dot" aria-label="Unread messages" /> : null}
                 </button>
               );
             })}

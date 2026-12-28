@@ -223,6 +223,25 @@ input {
   }
 }
 
+.channel-mention-badge {
+  margin-left: auto;
+  border-radius: 999px;
+  background: #c43a42;
+  color: white;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 6px;
+}
+
+.channel-unread-dot {
+  margin-left: auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .app-loading-spinner,
   .auth-spinner {

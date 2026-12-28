@@ -29,6 +29,21 @@ export function usePresence(user) {
     const maxReconnectDelay = 30000;
     let closed = false;
     let afkExpiryTimer = null;
+    let authenticated = false;
+
+    const isFocused = () => document.visibilityState === "visible" && document.hasFocus();
+    const sendFocus = (event) => {
+      if (authenticated && ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "notification_focus", focused: event?.type === "blur" ? false : isFocused() }));
+      }
+    };
+    const sendPageHide = () => {
+      if (authenticated && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "notification_focus", focused: false }));
+    };
+    window.addEventListener("focus", sendFocus);
+    window.addEventListener("blur", sendFocus);
+    window.addEventListener("pagehide", sendPageHide);
+    document.addEventListener("visibilitychange", sendFocus);
 
     function scheduleAfkExpiry(entries) {
       if (afkExpiryTimer) clearTimeout(afkExpiryTimer);
@@ -46,7 +61,7 @@ export function usePresence(user) {
         const token = await user.getIdToken();
         ws = new WebSocket(presenceUrl);
         ws.onopen = () => {
-          ws.send(JSON.stringify({ type: "auth", token }));
+          ws.send(JSON.stringify({ type: "auth", token, focused: isFocused() }));
         };
       } catch (e) {
         if (!closed) {
@@ -57,7 +72,7 @@ export function usePresence(user) {
         return;
       }
 
-      let authenticated = false;
+      authenticated = false;
 
       ws.onmessage = (event) => {
         try {
@@ -65,6 +80,7 @@ export function usePresence(user) {
 
           if (data.type === "sync") {
             authenticated = true;
+            sendFocus();
             reconnectAttempt = 0;
             setOnlineUsers(new Set(data.onlineUsers));
             setRichPresence(data.richPresence && typeof data.richPresence === "object" ? data.richPresence : {});
@@ -110,6 +126,8 @@ export function usePresence(user) {
       };
 
       ws.onclose = () => {
+        authenticated = false;
+        setPresenceReady(false);
         if (!closed) {
           const delay = Math.min(1000 * Math.pow(2, reconnectAttempt), maxReconnectDelay);
           reconnectAttempt++;
@@ -128,6 +146,10 @@ export function usePresence(user) {
       closed = true;
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
       if (afkExpiryTimer) clearTimeout(afkExpiryTimer);
+      window.removeEventListener("focus", sendFocus);
+      window.removeEventListener("blur", sendFocus);
+      window.removeEventListener("pagehide", sendPageHide);
+      document.removeEventListener("visibilitychange", sendFocus);
       if (ws) ws.close();
     };
   }, [user]);

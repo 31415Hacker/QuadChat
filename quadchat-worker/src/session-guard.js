@@ -43,7 +43,8 @@ const SESSION_ROUTES = new Map([
   ["/companion/preferences", ["PUT"]],
   ["/rich-presence/privacy", ["GET", "PUT"]],
   ["/rich-presence/server-address", ["POST"]],
-  ["/companion/notify", ["POST"]]
+  ["/companion/notify", ["POST"]],
+  ["/mobile-push/subscription", ["POST", "DELETE"]]
 ]);
 
 export async function enforceWorkerRouteSession(request, env, guard) {

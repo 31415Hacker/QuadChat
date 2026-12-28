@@ -446,8 +446,15 @@ struct RelayEvent {
     call_key: Option<String>,
     #[serde(rename = "senderName")]
     sender_name: Option<String>,
+    #[serde(rename = "senderAvatar")]
+    sender_avatar: Option<String>,
     text: Option<String>,
     channel: Option<String>,
+    #[serde(rename = "messageId")]
+    message_id: Option<String>,
+    silent: Option<bool>,
+    #[serde(rename = "policyAuthoritative")]
+    policy_authoritative: Option<bool>,
     preferences: Option<SoundPreferences>,
     role: Option<String>,
     #[serde(rename = "partnerId")]
@@ -486,6 +493,7 @@ struct SoundPreferences {
     #[serde(rename = "messageVolume")] message_volume: Option<f32>,
     #[serde(rename = "ringtoneVolume")] ringtone_volume: Option<f32>,
     #[serde(rename = "afkMinutes")] afk_minutes: Option<u64>,
+    #[serde(rename = "doNotDisturb")] do_not_disturb: Option<bool>,
 }
 
 struct SoundPlayer {
@@ -495,11 +503,14 @@ struct SoundPlayer {
     ringtone_volume: f32,
     ringtone_stream: Option<OutputStream>,
     ringtone_sink: Option<Sink>,
+    do_not_disturb: bool,
+    seen_messages: std::collections::VecDeque<String>,
+    avatar_files: std::collections::VecDeque<std::path::PathBuf>,
 }
 
 impl SoundPlayer {
     fn new() -> Self {
-        Self { message_audio: include_bytes!("../../public/sounds/android-sound-effect-meme_tcbuori.mp3").to_vec(), ringtone_audio: include_bytes!("../../public/sounds/normal-average-ringtone.mp3").to_vec(), message_volume: 0.2, ringtone_volume: 0.2, ringtone_stream: None, ringtone_sink: None }
+        Self { message_audio: include_bytes!("../../public/sounds/android-sound-effect-meme_tcbuori.mp3").to_vec(), ringtone_audio: include_bytes!("../../public/sounds/normal-average-ringtone.mp3").to_vec(), message_volume: 0.2, ringtone_volume: 0.2, ringtone_stream: None, ringtone_sink: None, do_not_disturb: false, seen_messages: std::collections::VecDeque::new(), avatar_files: std::collections::VecDeque::new() }
     }
     fn audio_for(kind: &str, custom: Option<&str>, fallback: &[u8], is_call: bool) -> Vec<u8> {
         if kind == "custom" {
@@ -520,6 +531,7 @@ impl SoundPlayer {
         if let Some(selection) = preferences.call_sound { self.ringtone_audio = Self::audio_for(&selection.kind, selection.custom_data_url.as_deref(), include_bytes!("../../public/sounds/normal-average-ringtone.mp3"), true); }
         if let Some(volume) = preferences.message_volume.filter(|value| (0.0..=1.0).contains(value)) { self.message_volume = volume; }
         if let Some(volume) = preferences.ringtone_volume.filter(|value| (0.0..=1.0).contains(value)) { self.ringtone_volume = volume; }
+        if let Some(enabled) = preferences.do_not_disturb { self.do_not_disturb = enabled; if enabled { self.stop_ringtone(); } }
     }
     fn play_message(&self) {
         let bytes = self.message_audio.clone(); let volume = self.message_volume;
@@ -530,18 +542,71 @@ impl SoundPlayer {
         if let Ok((stream, handle)) = OutputStream::try_default() { if let Ok(sink) = Sink::try_new(&handle) { if let Ok(audio) = Decoder::new(Cursor::new(self.ringtone_audio.clone())) { sink.set_volume(self.ringtone_volume); sink.append(audio.repeat_infinite()); self.ringtone_stream = Some(stream); self.ringtone_sink = Some(sink); } } }
     }
     fn stop_ringtone(&mut self) { if let Some(sink) = self.ringtone_sink.take() { sink.stop(); } self.ringtone_stream = None; }
+    fn accepts_event(&mut self, event: &RelayEvent) -> bool {
+        if self.do_not_disturb && !(event.event_type == "message" && event.policy_authoritative == Some(true)) { return false; }
+        if event.event_type == "message" {
+            if let Some(id) = event.message_id.as_ref() {
+                let key = format!("{}:{id}", event.channel.as_deref().unwrap_or(""));
+                if self.seen_messages.contains(&key) { return false; }
+                self.seen_messages.push_back(key);
+                if self.seen_messages.len() > 256 { self.seen_messages.pop_front(); }
+            }
+        }
+        true
+    }
+    fn cache_avatar(&mut self, avatar: &str) -> Option<std::path::PathBuf> {
+        let url = valid_notification_avatar(avatar)?;
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .redirect(reqwest::redirect::Policy::none())
+            .build().ok()?;
+        let response = client.get(url).send().ok()?;
+        if !response.status().is_success() ||
+            !response.headers().get(reqwest::header::CONTENT_TYPE)?.to_str().ok()?.starts_with("image/") {
+            return None;
+        }
+        const MAX_AVATAR_BYTES: u64 = 2 * 1024 * 1024;
+        if response.content_length().is_some_and(|size| size > MAX_AVATAR_BYTES) { return None; }
+        let mut bytes = Vec::new();
+        response.take(MAX_AVATAR_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.is_empty() || bytes.len() as u64 > MAX_AVATAR_BYTES { return None; }
+        let path = std::env::temp_dir().join(format!("quadchat-notification-avatar-{}", random_hex(16)));
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&path).ok()?;
+        if file.write_all(&bytes).is_err() { let _ = fs::remove_file(&path); return None; }
+        self.avatar_files.push_back(path.clone());
+        while self.avatar_files.len() > 64 {
+            if let Some(old) = self.avatar_files.pop_front() { let _ = fs::remove_file(old); }
+        }
+        Some(path)
+    }
+}
+
+fn valid_notification_avatar(value: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(value).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() ||
+        url.port().is_some() || !matches!(url.host_str(), Some("res.cloudinary.com" | "lh3.googleusercontent.com")) {
+        return None;
+    }
+    Some(url)
+}
+
+impl Drop for SoundPlayer {
+    fn drop(&mut self) {
+        for path in self.avatar_files.drain(..) { let _ = fs::remove_file(path); }
+    }
 }
 
 fn show_relay_notification(event: &mut RelayEvent, sound_player: &mut SoundPlayer) {
     if let Some(preferences) = event.preferences.take() { sound_player.apply_preferences(preferences); return; }
     if event.event_type == "call_ended" { sound_player.stop_ringtone(); return; }
+    if !sound_player.accepts_event(event) { return; }
     let (summary, body) = match event.event_type.as_str() {
         "message" => {
             let sender = event.sender_name.as_deref().unwrap_or("Someone");
             let title = if event.channel.as_deref().is_some_and(|channel| channel.starts_with("dm_")) {
                 format!("QuadChat: {sender}")
             } else {
-                format!("QuadChat group chat: {sender}")
+                format!("{sender} · {}", event.channel.as_deref().unwrap_or("Group chat"))
             };
             (title, event.text.as_deref().unwrap_or("You have a new message.").to_owned())
         }
@@ -550,10 +615,17 @@ fn show_relay_notification(event: &mut RelayEvent, sound_player: &mut SoundPlaye
     };
     let mut notification = notify_rust::Notification::new();
     notification.summary(&summary).body(&body).appname("QuadChat Service");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    notification.hint(notify_rust::Hint::SuppressSound(true));
+    if event.event_type == "message" {
+        if let Some(path) = event.sender_avatar.as_deref().and_then(|url| sound_player.cache_avatar(url)) {
+            if let Some(path) = path.to_str() { notification.image_path(path); }
+        }
+    }
     if let Err(error) = notification.show() {
         eprintln!("[COMPANION] Native notification failed: {error}");
     }
-    if event.event_type == "message" { sound_player.play_message(); }
+    if event.event_type == "message" && event.silent != Some(true) { sound_player.play_message(); }
     if event.event_type == "incoming_call" { sound_player.start_ringtone(); }
     if event.event_type == "incoming_call" {
         if let Some(call_key) = &event.call_key {
@@ -1572,6 +1644,30 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suppresses_duplicate_message_events_and_do_not_disturb() {
+        let mut player = SoundPlayer::new();
+        let event: RelayEvent = serde_json::from_str(r#"{"type":"message","channel":"group","messageId":"123"}"#).unwrap();
+        assert!(player.accepts_event(&event));
+        assert!(!player.accepts_event(&event));
+        player.do_not_disturb = true;
+        let other: RelayEvent = serde_json::from_str(r#"{"type":"message","channel":"group","messageId":"456"}"#).unwrap();
+        assert!(!player.accepts_event(&other));
+        let authorized: RelayEvent = serde_json::from_str(r#"{"type":"message","channel":"group","messageId":"789","policyAuthoritative":true}"#).unwrap();
+        assert!(player.accepts_event(&authorized));
+    }
+
+    #[test]
+    fn notification_avatars_only_allow_known_https_hosts() {
+        assert!(valid_notification_avatar("https://res.cloudinary.com/example/avatar.png").is_some());
+        assert!(valid_notification_avatar("https://lh3.googleusercontent.com/avatar").is_some());
+        for url in ["http://res.cloudinary.com/a", "https://res.cloudinary.com.evil.test/a",
+                    "https://user@res.cloudinary.com/a", "https://res.cloudinary.com:444/a",
+                    "http://127.0.0.1/a", "file:///etc/passwd"] {
+            assert!(valid_notification_avatar(url).is_none());
+        }
+    }
 
     #[test]
     fn update_notifications_only_fire_for_newer_unannounced_versions() {

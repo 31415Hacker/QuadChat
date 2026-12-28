@@ -77,7 +77,6 @@ import {
 } from "./utils/profile.js";
 import {
   getReplyPreview,
-  isMentionOf,
   isFreshMessage,
   getFilePreview
 } from "./utils/messages.jsx";
@@ -112,7 +111,9 @@ import {
 } from "./utils/auth.js";
 import { createDefaultSchedule, normalizeSchedule } from "./utils/schedule.js";
 import { startCallRingtone, stopCallRingtone, unlockCallAudio, resumeCallAudio, setCallSoundPreference } from "./utils/callRingtone.js";
-import { playDmReceiveSound, setDmSoundPreference } from "./utils/dmSound.js";
+import { playDmReceiveSound, playInChannelTick, setDmSoundPreference } from "./utils/dmSound.js";
+import { isDirectNotificationMention, routeMessageNotification, shouldUseMobilePush } from "./utils/notificationRouting.js";
+import { showLocalMobileNotification, syncMobilePush } from "./utils/mobilePush.js";
 import { getStoredNoiseMode, NOISE_MODES } from "./utils/noiseSuppression.js";
 import {
   MEDIA_AUTO_LOAD_LIMITS,
@@ -383,6 +384,11 @@ export default function App() {
   const [notificationPermission, setNotificationPermission] = useState(
     "Notification" in window ? Notification.permission : "unsupported"
   );
+  const [notificationPreviews, setNotificationPreviews] = useState(true);
+  const [mobilePushActive, setMobilePushActive] = useState(false);
+  const [conversationNotifications, setConversationNotifications] = useState({});
+  const [conversationUnread, setConversationUnread] = useState({});
+  const routedMessageIdsRef = useRef(new Set());
   const [isSending, setIsSending] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [isRecordingPaused, setIsRecordingPaused] = useState(false);
@@ -456,7 +462,7 @@ export default function App() {
   });
   const [noiseMode, setNoiseMode] = useState(() => getStoredNoiseMode());
   const [dmSoundsEnabled, setDmSoundsEnabled] = useState(() => localStorage.getItem("quadchat-dm-sound-enabled") !== "false");
-  const [groupSoundsEnabled, setGroupSoundsEnabled] = useState(() => localStorage.getItem("quadchat-group-sound-enabled") === "true");
+  const [groupSoundsEnabled, setGroupSoundsEnabled] = useState(() => localStorage.getItem("quadchat-group-sound-enabled") !== "false");
   const [messageSoundVolume, setMessageSoundVolume] = useState(() => {
     const stored = localStorage.getItem("quadchat-message-sound-volume");
     const volume = stored === null ? NaN : Number(stored);
@@ -565,6 +571,11 @@ export default function App() {
   const [channelReloadKey, setChannelReloadKey] = useState(0);
 
   const currentProfile = sessionUserId ? profiles[sessionUserId] : null;
+  const notificationRoutingRef = useRef({});
+  notificationRoutingRef.current = {
+    conversationNotifications, notificationPreviews, notificationsEnabled, notificationPermission,
+    mobilePushActive, doNotDisturb: currentProfile?.doNotDisturb === true
+  };
   const isJinxMuted = currentProfile?.jinxMuted === true;
   const isCurrentUserDeveloper =
     currentProfile?.isDeveloper || isDeveloperEmail(user?.email || "");
@@ -628,6 +639,8 @@ export default function App() {
   };
 
   const [onlineUsers, , presenceReady, richPresence, afkUsers, jinxNotice] = usePresence(user);
+  const notificationPresenceReadyRef = useRef(false);
+  notificationPresenceReadyRef.current = presenceReady;
   const profileIdsKey = useMemo(() => Object.keys(profiles).sort().join("|"), [profiles]);
 
   const processedCompanionCommandIdsRef = useRef(new Set());
@@ -638,9 +651,12 @@ export default function App() {
       callSound: { kind: callSoundType, ...(callSoundType === "custom" ? { customDataUrl: localStorage.getItem("quadchat-call-sound-custom") || "" } : {}) },
       messageVolume: messageSoundVolume,
       ringtoneVolume,
-      afkMinutes
+      afkMinutes,
+      conversationNotifications,
+      notificationPreviews,
+      doNotDisturb: currentProfile?.doNotDisturb === true
     });
-  }, [user, areUserSettingsReady, dmSoundType, callSoundType, messageSoundVolume, ringtoneVolume, afkMinutes]);
+  }, [user, areUserSettingsReady, dmSoundType, callSoundType, messageSoundVolume, ringtoneVolume, afkMinutes, conversationNotifications, notificationPreviews, currentProfile?.doNotDisturb]);
 
   useEffect(() => {
     if (!user || !profileIdsKey) {
@@ -724,6 +740,7 @@ export default function App() {
     const previousOnlineUsers = previousOnlineUsersRef.current;
     const shouldNotifyExternally =
       notificationsEnabled &&
+      currentProfile?.doNotDisturb !== true &&
       notificationPermission === "granted" &&
       (document.hidden || !document.hasFocus());
 
@@ -774,6 +791,7 @@ export default function App() {
     onlineUsers,
     notificationPermission,
     notificationsEnabled,
+    currentProfile?.doNotDisturb,
     presenceReady,
     profiles,
     pushInAppNotification,
@@ -1373,6 +1391,8 @@ export default function App() {
       setShowSidebarSeconds(preferences.showSidebarSeconds);
       setUiScale(preferences.uiScale);
       setNotificationsEnabled(preferences.notificationsEnabled);
+      setNotificationPreviews(preferences.notificationPreviews);
+      setConversationNotifications(preferences.conversationNotifications);
       setNoiseMode(preferences.noiseMode);
       setDmSoundsEnabled(preferences.dmSoundsEnabled);
       setGroupSoundsEnabled(preferences.groupSoundsEnabled);
@@ -1431,6 +1451,8 @@ export default function App() {
       showSidebarSeconds,
       uiScale,
       notificationsEnabled,
+      notificationPreviews,
+      conversationNotifications,
       noiseMode,
       dmSoundsEnabled,
       groupSoundsEnabled,
@@ -1450,7 +1472,49 @@ export default function App() {
       migrationVersion: USER_SETTINGS_MIGRATION_VERSION,
       updatedAt: serverTimestamp()
     }, { merge: true }).catch((error) => console.warn("[SETTINGS] Could not save user settings:", error));
-  }, [user, areUserSettingsReady, isDarkTheme, reduceMotion, showVersionInHeader, showSidebarClock, showSidebarSeconds, uiScale, notificationsEnabled, noiseMode, dmSoundsEnabled, groupSoundsEnabled, messageSoundVolume, ringtoneVolume, afkMinutes, autoLoadMedia, mediaQualityPreference, dmSoundType, callSoundType, dmSoundCustomUrl, callSoundCustomUrl]);
+  }, [user, areUserSettingsReady, isDarkTheme, reduceMotion, showVersionInHeader, showSidebarClock, showSidebarSeconds, uiScale, notificationsEnabled, notificationPreviews, conversationNotifications, noiseMode, dmSoundsEnabled, groupSoundsEnabled, messageSoundVolume, ringtoneVolume, afkMinutes, autoLoadMedia, mediaQualityPreference, dmSoundType, callSoundType, dmSoundCustomUrl, callSoundCustomUrl]);
+
+  useEffect(() => {
+    if (!user || !areUserSettingsReady) {
+      setMobilePushActive(false);
+      return undefined;
+    }
+    let cancelled = false;
+    if (notificationsEnabled && notificationPermission === "granted") {
+      syncMobilePush(user, true).then((enabled) => {
+        if (!cancelled && auth.currentUser?.uid === user.uid) setMobilePushActive(enabled);
+      }).catch((error) => {
+        if (!cancelled) setMobilePushActive(false);
+        console.warn("[MOBILE PUSH] Registration unavailable:", error?.message);
+      });
+    } else {
+      setMobilePushActive(false);
+      void syncMobilePush(user, false);
+    }
+    return () => { cancelled = true; };
+  }, [user, areUserSettingsReady, notificationsEnabled, notificationPermission]);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    const tryOpen = (channel) => {
+      if (CHANNELS.some((entry) => entry.id === channel) || dmChannels.some((entry) => entry.id === channel)) {
+        setActiveChannel(channel);
+        return true;
+      }
+      return false;
+    };
+    const url = new URL(window.location.href);
+    const requestedChannel = url.searchParams.get("notificationChannel");
+    if (requestedChannel && tryOpen(requestedChannel)) {
+      url.searchParams.delete("notificationChannel");
+      window.history.replaceState(window.history.state, "", url);
+    }
+    const onMessage = (event) => {
+      if (event.data?.type === "quadchat-notification-click" && typeof event.data.channel === "string") tryOpen(event.data.channel);
+    };
+    navigator.serviceWorker?.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker?.removeEventListener("message", onMessage);
+  }, [user, dmChannels]);
 
   useEffect(() => {
     setDmSoundPreference({ kind: dmSoundType, customUrl: dmSoundCustomUrl, volume: messageSoundVolume });
@@ -1780,6 +1844,25 @@ export default function App() {
   }, [profiles, activeChannel, activeName, dmSoundsEnabled, groupSoundsEnabled]);
 
   useEffect(() => {
+    const clearActive = () => {
+      if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+      setConversationUnread((previous) => {
+        if (!previous[activeChannel]) return previous;
+        const next = { ...previous };
+        delete next[activeChannel];
+        return next;
+      });
+    };
+    clearActive();
+    window.addEventListener("focus", clearActive);
+    document.addEventListener("visibilitychange", clearActive);
+    return () => {
+      window.removeEventListener("focus", clearActive);
+      document.removeEventListener("visibilitychange", clearActive);
+    };
+  }, [activeChannel]);
+
+  useEffect(() => {
     if (!statusModalOpen || !sessionUserId) return;
     const profile = profiles[sessionUserId];
     const s = profile?.status;
@@ -1815,6 +1898,8 @@ export default function App() {
     }
 
     const isRemoteJump = pendingJumpRef.current?.channelId === activeChannel;
+    knownMessageIdsRef.current = new Set();
+    hasLoadedMessagesRef.current = false;
     if (!isRemoteJump) setMessages([]);
     setHasMoreMessages(true);
     hasMoreMessagesRef.current = true;
@@ -1899,6 +1984,8 @@ export default function App() {
         ...messageDoc.data()
       }));
 
+      knownMessageIdsRef.current = new Set(msgs.map((item) => item.id));
+      hasLoadedMessagesRef.current = true;
       setMessages((previous) => mergeInitialMessages(msgs, previous, activeChannel));
       setIsInitialMessagesReady(true);
       if (jumpTargetId) {
@@ -1953,18 +2040,6 @@ export default function App() {
                 return next;
               });
               if (change.type === "added") {
-                const messageVisible =
-                  !document.hidden && document.hasFocus() && isNearBottomRef.current;
-                if (
-                  msg.userId !== sessionUserId &&
-                  !messageVisible
-                ) {
-                  if (isDmChannelId(activeChannel)) {
-                    if (dmSoundsEnabledRef.current) playDmReceiveSound();
-                  } else if (groupSoundsEnabledRef.current) {
-                    playDmReceiveSound();
-                  }
-                }
                 newestDocSnapRef.current = change.doc;
               }
             });
@@ -2289,6 +2364,9 @@ export default function App() {
   useEffect(() => {
     if (!user) {
       knownMessageIdsRef.current = new Set();
+      knownMessageIdsByChannelRef.current = new Map();
+      routedMessageIdsRef.current.clear();
+      setConversationUnread({});
       hasLoadedMessagesRef.current = false;
       return;
     }
@@ -2296,17 +2374,8 @@ export default function App() {
     const nextKnownIds = new Set(messages.map((item) => item.id));
 
     if (!hasLoadedMessagesRef.current) {
-      if (messages.length > 0) {
-        knownMessageIdsRef.current = nextKnownIds;
-        hasLoadedMessagesRef.current = true;
-      }
       return;
     }
-
-    const shouldNotify =
-      notificationsEnabled &&
-      notificationPermission === "granted" &&
-      (document.hidden || !document.hasFocus());
 
     messages
       .filter(
@@ -2314,40 +2383,78 @@ export default function App() {
           !knownMessageIdsRef.current.has(item.id) &&
           item.userId !== sessionUserId
       )
-      .forEach((item) => {
+      .forEach(async (item) => {
+        if (!isFreshMessage(item)) return;
+        const routeId = `${activeChannel}:${item.id}`;
+        if (routedMessageIdsRef.current.has(routeId)) return;
+        routedMessageIdsRef.current.add(routeId);
+        if (routedMessageIdsRef.current.size > 1000) routedMessageIdsRef.current.delete(routedMessageIdsRef.current.values().next().value);
+        let text = item.text;
+        let replyTo = item.replyTo;
+        if (item.encrypted) {
+          try {
+            const value = await readAlphaTextMessage({ channelId: activeChannel, messageId: item.id, userId: item.userId, encrypted: item.encrypted }, { getChannelKey: getAlphaChannelKey });
+            const media = decodeAlphaMediaMessage(value);
+            const decoded = media || decodeAlphaReply(value);
+            text = decoded.text;
+            replyTo = decoded.replyTo;
+          } catch { text = ""; }
+        }
+        if (auth.currentUser?.uid !== sessionUserId) return;
         const senderProfile = profiles[item.userId];
         const senderName = getProfileName(senderProfile, "Someone");
         const body = getReplyPreview(
-          item.text ||
-            (item.isFile
-              ? "Sent a file"
-              : item.attachments?.length > 0
-                ? "Sent an attachment"
-                : "Sent a message")
+          item.isFile ? "Sent a file" : text ||
+            (item.attachments?.length > 0 ? "Sent an attachment" : "Sent a message")
         );
-        const isMention = isMentionOf(item.text, activeName);
-        const messageVisible =
-          !document.hidden && document.hasFocus() && isNearBottomRef.current;
+        const isMention = isDirectNotificationMention(text, activeName) || replyTo?.userId === sessionUserId;
+        const focused = document.visibilityState === "visible" && document.hasFocus();
+        const notificationSettings = notificationRoutingRef.current;
+        const routing = routeMessageNotification({
+          mode: notificationSettings.conversationNotifications[activeChannel] || "all", doNotDisturb: notificationSettings.doNotDisturb,
+          appFocused: focused, activeConversation: activeChannel === activeChannelRef.current, mentioned: isMention
+        });
 
-        if (isFreshMessage(item) && (!messageVisible || isMention)) {
+        if (routing.unread) {
+          setConversationUnread((previous) => ({ ...previous, [activeChannel]: {
+            count: (previous[activeChannel]?.count || 0) + 1,
+            mentions: (previous[activeChannel]?.mentions || 0) + (routing.mention ? 1 : 0)
+          } }));
           pushInAppNotification({
             type: isMention ? "mention" : "message",
             channelId: activeChannel,
             channelLabel: activeChannelLabel,
             senderName,
             body,
-            id: `msg-${activeChannel}-${item.id}`
+            id: `msg-${activeChannel}-${item.id}`,
+            showToast: false
           });
         }
-
-        if (shouldNotify) {
-          const notification = new Notification(`QuadChat: ${senderName}`, {
-            body,
-            icon: notificationIcon,
-            tag: `quadchat-${item.id}`
-          });
-
-          window.setTimeout(() => notification.close(), 7000);
+        const soundEnabled = isDmChannelId(activeChannel) ? dmSoundsEnabledRef.current : groupSoundsEnabledRef.current;
+        const localMobileAlert = notificationSettings.mobilePushActive && document.visibilityState !== "visible" &&
+          Boolean(item.encrypted) && notificationSettings.conversationNotifications[activeChannel] === "mentions";
+        const useMobilePush = shouldUseMobilePush({
+          active: notificationSettings.mobilePushActive, presenceReady: notificationPresenceReadyRef.current,
+          hidden: document.visibilityState !== "visible", encrypted: Boolean(item.encrypted),
+          mode: notificationSettings.conversationNotifications[activeChannel]
+        });
+        if (soundEnabled && routing.sound === "tick") playInChannelTick();
+        else if (soundEnabled && routing.sound === "notification" && !(routing.systemNotification && (useMobilePush || localMobileAlert))) playDmReceiveSound();
+        if (routing.systemNotification && !useMobilePush && notificationSettings.notificationsEnabled && notificationSettings.notificationPermission === "granted") {
+          try {
+            const options = {
+              body: notificationSettings.notificationPreviews ? body : "New message",
+              icon: senderProfile?.photoURL || notificationIcon,
+              tag: `quadchat-${activeChannel}-${item.id}`
+            };
+            if (localMobileAlert) {
+              await showLocalMobileNotification(`${senderName} · ${activeChannelLabel}`, { ...options, silent: !soundEnabled }, activeChannel);
+            } else {
+              const notification = new Notification(`${senderName} · ${activeChannelLabel}`, options);
+              notification.onclick = () => { window.focus(); setActiveChannel(activeChannel); notification.close(); };
+              window.setTimeout(() => notification.close(), 7000);
+            }
+          } catch (error) { console.warn("[NOTIFICATIONS] Browser notification unavailable:", error); }
         }
       });
 
@@ -2359,6 +2466,10 @@ export default function App() {
     activeName,
     notificationPermission,
     notificationsEnabled,
+    notificationPreviews,
+    conversationNotifications,
+    currentProfile?.doNotDisturb,
+    getAlphaChannelKey,
     profiles,
     sessionUserId,
     user
@@ -2393,39 +2504,83 @@ export default function App() {
             return;
           }
           let changed = false;
-          snap.docs.forEach((messageDoc) => {
+          snap.docs.forEach(async (messageDoc) => {
             if (known.has(messageDoc.id)) return;
             const data = messageDoc.data();
             if (!data || data.userId === sessionUserId || !isFreshMessage(data)) return;
             known.add(messageDoc.id);
             changed = true;
+            const routeId = `${channelId}:${messageDoc.id}`;
+            if (routedMessageIdsRef.current.has(routeId)) return;
+            routedMessageIdsRef.current.add(routeId);
+            if (routedMessageIdsRef.current.size > 1000) routedMessageIdsRef.current.delete(routedMessageIdsRef.current.values().next().value);
             const senderName = getProfileName(
               profilesRef.current[data.userId],
               "Someone"
             );
-            const body = getReplyPreview(
-              data.text ||
-                (data.isFile
-                  ? "Sent a file"
-                  : data.attachments?.length > 0
-                    ? "Sent an attachment"
-                    : "Sent a message")
-            );
-            const isMention = isMentionOf(data.text, activeNameRef.current);
-            if (isDmChannelId(channelId)) {
-              if (dmSoundsEnabledRef.current) playDmReceiveSound();
-            } else if (groupSoundsEnabledRef.current) {
-              playDmReceiveSound();
+            let text = data.text;
+            let replyTo = data.replyTo;
+            if (data.encrypted) {
+              try {
+                const value = await readAlphaTextMessage({ channelId, messageId: messageDoc.id, userId: data.userId, encrypted: data.encrypted }, { getChannelKey: getAlphaChannelKey });
+                const media = decodeAlphaMediaMessage(value);
+                const decoded = media || decodeAlphaReply(value);
+                text = decoded.text;
+                replyTo = decoded.replyTo;
+              } catch { text = ""; }
             }
-            if (channelId === activeChannelRef.current && !isMention) return;
+            if (auth.currentUser?.uid !== sessionUserId) return;
+            const body = getReplyPreview(
+              data.isFile ? "Sent a file" : text ||
+                (data.attachments?.length > 0 ? "Sent an attachment" : "Sent a message")
+            );
+            const isMention = isDirectNotificationMention(text, activeNameRef.current) || replyTo?.userId === sessionUserId;
+            const focused = document.visibilityState === "visible" && document.hasFocus();
+            const notificationSettings = notificationRoutingRef.current;
+            const routing = routeMessageNotification({
+              mode: notificationSettings.conversationNotifications[channelId] || "all", doNotDisturb: notificationSettings.doNotDisturb,
+              appFocused: focused, activeConversation: channelId === activeChannelRef.current, mentioned: isMention
+            });
+            const soundEnabled = isDmChannelId(channelId) ? dmSoundsEnabledRef.current : groupSoundsEnabledRef.current;
+            const localMobileAlert = notificationSettings.mobilePushActive && document.visibilityState !== "visible" &&
+              Boolean(data.encrypted) && notificationSettings.conversationNotifications[channelId] === "mentions";
+            const useMobilePush = shouldUseMobilePush({
+              active: notificationSettings.mobilePushActive, presenceReady: notificationPresenceReadyRef.current,
+              hidden: document.visibilityState !== "visible", encrypted: Boolean(data.encrypted),
+              mode: notificationSettings.conversationNotifications[channelId]
+            });
+            if (soundEnabled && routing.sound === "tick") playInChannelTick();
+            else if (soundEnabled && routing.sound === "notification" && !(routing.systemNotification && (useMobilePush || localMobileAlert))) playDmReceiveSound();
+            if (!routing.unread) return;
+            setConversationUnread((previous) => ({ ...previous, [channelId]: {
+              count: (previous[channelId]?.count || 0) + 1,
+              mentions: (previous[channelId]?.mentions || 0) + (routing.mention ? 1 : 0)
+            } }));
             pushInAppNotification({
               type: isMention ? "mention" : "message",
               channelId,
               channelLabel,
               senderName,
               body,
-              id: `msg-${channelId}-${messageDoc.id}`
+              id: `msg-${channelId}-${messageDoc.id}`,
+              showToast: false
             });
+            if (routing.systemNotification && !useMobilePush && notificationSettings.notificationsEnabled && notificationSettings.notificationPermission === "granted") {
+              try {
+                const options = {
+                  body: notificationSettings.notificationPreviews ? body : "New message",
+                  icon: profilesRef.current[data.userId]?.photoURL || notificationIcon,
+                  tag: `quadchat-${channelId}-${messageDoc.id}`
+                };
+                if (localMobileAlert) {
+                  await showLocalMobileNotification(`${senderName} · ${channelLabel}`, { ...options, silent: !soundEnabled }, channelId);
+                } else {
+                  const notification = new Notification(`${senderName} · ${channelLabel}`, options);
+                  notification.onclick = () => { window.focus(); setActiveChannel(channelId); notification.close(); };
+                  window.setTimeout(() => notification.close(), 7000);
+                }
+              } catch (error) { console.warn("[NOTIFICATIONS] Browser notification unavailable:", error); }
+            }
           });
           if (changed) {
             knownMessageIdsByChannelRef.current.set(channelId, known);
@@ -2436,7 +2591,7 @@ export default function App() {
     });
 
     return () => unsubs.forEach((unsub) => unsub());
-  }, [user, sessionUserId, dmChannelIdsKey, activeChannel]);
+  }, [user, sessionUserId, dmChannelIdsKey, activeChannel, conversationNotifications, currentProfile?.doNotDisturb, notificationsEnabled, notificationPermission, notificationPreviews, getAlphaChannelKey, pushInAppNotification]);
 
   async function handlePasswordReset() {
     const cleanEmail = email.trim();
@@ -3209,6 +3364,7 @@ export default function App() {
 
   async function signOut() {
     try {
+      await syncMobilePush(user, false);
       await signOutCurrentSession(user, () => signOutOfFirebase(auth));
       await clearDeviceRecovery(user?.uid).catch(() => {});
       alphaKeyringRef.current.clear();
@@ -3224,6 +3380,7 @@ export default function App() {
   }
 
   const handleSessionSignOut = useCallback(async () => {
+    await syncMobilePush(auth.currentUser, false);
     await clearDeviceRecovery(auth.currentUser?.uid).catch(() => {});
     alphaKeyringRef.current.clear();
     clearGoogleSessionRecovery(window.sessionStorage);
@@ -4332,6 +4489,10 @@ export default function App() {
           payload: { action: "encryptedMediaCreate", channel, messageId: ref.id, encrypted }
         })
       });
+      const recipients = isDmChannelId(channel)
+        ? [dmPartnerId(channel, uid)].filter(Boolean)
+        : Object.values(profilesRef.current).filter((profile) => profile.id !== uid && !profile.banned).map((profile) => profile.id);
+      void notifyPairedMessageDevices(user, channel, ref.id, recipients);
     } catch (error) {
       setMessages((prev) => prev.filter((item) => item.id !== ref.id));
       throw error;
@@ -4403,6 +4564,10 @@ export default function App() {
         duration,
         userId: sessionUserId
       }, { voiceAssetId: assetId, messageRef, optimisticAlready: true });
+      const recipients = isDmChannelId(optimisticChannel)
+        ? [dmPartnerId(optimisticChannel, sessionUserId)].filter(Boolean)
+        : Object.values(profilesRef.current).filter((profile) => profile.id !== sessionUserId && !profile.banned).map((profile) => profile.id);
+      void notifyPairedMessageDevices(user, optimisticChannel, messageRef.id, recipients);
     } catch (firebaseError) {
       setMessages((prev) => prev.filter((item) => item.id !== messageRef.id));
       console.error("QuadChat audio upload failed:", firebaseError);
@@ -5019,6 +5184,9 @@ export default function App() {
         if (isDmChannelId(activeChannel)) {
           const targetUserId = dmPartnerId(activeChannel, sessionUserId);
           if (targetUserId) void notifyPairedMessageDevices(user, activeChannel, ref.id, [targetUserId]);
+        } else {
+          void notifyPairedMessageDevices(user, activeChannel, ref.id,
+            Object.values(profilesRef.current).filter((profile) => profile.id !== sessionUserId && !profile.banned).map((profile) => profile.id));
         }
       } catch (error) {
         setMessages((prev) => prev.filter((item) => item.id !== ref.id));
@@ -5550,6 +5718,7 @@ export default function App() {
               dmChannels={dmChannels}
               profiles={profiles}
               sessionUserId={sessionUserId}
+              conversationUnread={conversationUnread}
               setShowNewDm={(show) => { setShowNewDm(show); setMobileDrawer(null); }}
             />
           )}
@@ -5929,6 +6098,13 @@ export default function App() {
           setReduceMotion={setReduceMotion}
           toggleNotifications={toggleNotifications}
           notificationsEnabled={notificationsEnabled}
+          notificationPreviews={notificationPreviews}
+          setNotificationPreviews={setNotificationPreviews}
+          conversationNotificationLabel={activeChannelLabel}
+          conversationNotificationMode={conversationNotifications[activeChannel] || "all"}
+          setConversationNotificationMode={(mode) => setConversationNotifications((previous) => ({ ...previous, [activeChannel]: mode }))}
+          doNotDisturb={currentProfile?.doNotDisturb === true}
+          setDoNotDisturb={setDoNotDisturb}
            showVersionInHeader={showVersionInHeader}
            setShowVersionInHeader={setShowVersionInHeader}
            showSidebarClock={showSidebarClock}

@@ -45,4 +45,18 @@ describe("hibernating presence session checks", () => {
       expect(ws.closed).toBe(1008);
     });
   });
+
+  it("tracks focus in hibernation attachments without altering online presence", async () => {
+    const stub = env.PRESENCE.get(env.PRESENCE.newUniqueId());
+    await runInDurableObject(stub, async (instance) => {
+      const ws = socket("user", "session");
+      instance.getSessions = () => [{ webSocket: ws, session: ws.deserializeAttachment() }];
+      instance.verifySocketSession = async () => {};
+      expect(instance.notificationPresence("user")).toEqual({ online: true, focused: true });
+      await instance.webSocketMessage(ws, JSON.stringify({ type: "notification_focus", focused: false }));
+      expect(instance.notificationPresence("user")).toEqual({ online: true, focused: false });
+      await instance.webSocketMessage(ws, JSON.stringify({ type: "notification_focus", focused: true }));
+      expect(instance.notificationPresence("user")).toEqual({ online: true, focused: true });
+    });
+  });
 });
